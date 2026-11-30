@@ -10,11 +10,22 @@ import {
   GiftCatalog,
 } from '../models/index.js';
 import { protect, admin } from '../middleware/auth.js';
+import { markUserVerified, markUserUnverified } from '../utils/userCompliance.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
 
 const requireFullAdmin = [protect, admin];
+
+const serializeCompanion = (u) => ({
+  id: u.id,
+  email: u.email,
+  isActive: u.isActive,
+  isVerified: !!u.isVerified,
+  verificationStatus: u.verificationStatus,
+  profile: u.profile,
+  persona: u.aiPersona,
+});
 
 /** List AI companions */
 router.get('/', ...requireFullAdmin, async (req, res) => {
@@ -28,13 +39,7 @@ router.get('/', ...requireFullAdmin, async (req, res) => {
       order: [['createdAt', 'DESC']],
     });
     res.json({
-      companions: rows.map((u) => ({
-        id: u.id,
-        email: u.email,
-        isActive: u.isActive,
-        profile: u.profile,
-        persona: u.aiPersona,
-      })),
+      companions: rows.map(serializeCompanion),
     });
   } catch (e) {
     console.error('List AI companions error:', e);
@@ -151,6 +156,8 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
 
     const {
       isActive,
+      isVerified,
+      isOnline,
       firstName,
       lastName,
       age,
@@ -177,6 +184,14 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       if (user.aiPersona) await user.aiPersona.update({ isActive });
     }
 
+    if (typeof isVerified === 'boolean') {
+      if (isVerified) {
+        await markUserVerified(user, { provider: 'crm_manual' });
+      } else {
+        await markUserUnverified(user, 'manual_unverify');
+      }
+    }
+
     if (user.profile) {
       const p = {};
       if (firstName != null) p.firstName = firstName;
@@ -186,6 +201,10 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       if (interests != null) p.interests = interests;
       if (photos != null) p.photos = photos;
       if (hometown != null) p.location = { ...(user.profile.location || {}), city: hometown };
+      if (typeof isOnline === 'boolean') {
+        p.isOnline = isOnline;
+        if (isOnline) p.lastSeen = new Date();
+      }
       if (Object.keys(p).length) await user.profile.update(p);
     }
 
@@ -214,12 +233,7 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
         { model: AiCompanionPersona, as: 'aiPersona' },
       ],
     });
-    res.json({
-      id: refreshed.id,
-      isActive: refreshed.isActive,
-      profile: refreshed.profile,
-      persona: refreshed.aiPersona,
-    });
+    res.json(serializeCompanion(refreshed));
   } catch (e) {
     console.error('Update AI companion error:', e);
     res.status(500).json({ message: 'Server error', error: e.message });

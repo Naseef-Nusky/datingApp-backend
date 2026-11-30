@@ -711,7 +711,7 @@ router.get('/users', protect, admin, async (req, res) => {
         profileInclude,
       ],
       attributes: [
-        'id', 'email', 'userType', 'isActive', 'isVerified', 'isAdminCreated', 'registrationComplete',
+        'id', 'email', 'userType', 'isActive', 'isVerified', 'isAdminCreated', 'isAiCompanion', 'registrationComplete',
         'createdAt', 'updatedAt', 'lastLogin', 'credits',
         'totalCreditsSpent', 'lastCreditSpentAt', 'vipActive', 'vipExpiresAt', 'subscriptionPlan',
         'subscriptionExpires', 'subscriptionCancelledAt', 'subscriptionEndsAt', 'monthlyCreditRefill',
@@ -1463,6 +1463,12 @@ router.delete('/users/:id', protect, admin, async (req, res) => {
     const user = await User.findByPk(id);
     if (!user) {
       return res.status(404).json({ message: 'User not found' });
+    }
+
+    if (user.isAiCompanion) {
+      return res.status(400).json({
+        message: 'AI companions cannot be deleted from CRM. Deactivate them instead.',
+      });
     }
 
     await permanentlyDeleteDatingUser(user);
