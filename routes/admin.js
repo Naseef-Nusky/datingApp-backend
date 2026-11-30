@@ -87,106 +87,12 @@ import {
   formatDuration,
   secondsToHours,
 } from '../utils/engagementTracking.js';
-import { cancelUserSubscription } from '../utils/cancelUserSubscription.js';
+import { permanentlyDeleteDatingUser } from '../utils/permanentlyDeleteDatingUser.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const router = express.Router();
-
-const purgeOpts = (transaction) => (transaction ? { transaction } : {});
-
-/** Remove rows that reference a user before hard-deleting the user record. */
-const purgeUserRelatedRecords = async (userId, transaction = null) => {
-  const opts = purgeOpts(transaction);
-
-  const profile = await Profile.findOne({ where: { userId }, ...opts });
-  if (profile?.photos?.length) {
-    for (const photo of profile.photos) {
-      if (!photo?.url) continue;
-      try {
-        await deleteFromSpaces(photo.url);
-      } catch (spacesErr) {
-        console.warn('Could not delete profile photo from storage:', spacesErr.message);
-      }
-    }
-  }
-
-  const userChats = await Chat.findAll({
-    where: { [Op.or]: [{ user1Id: userId }, { user2Id: userId }] },
-    attributes: ['id'],
-    ...opts,
-  });
-  const chatIds = userChats.map((c) => c.id);
-  if (chatIds.length) {
-    await Message.destroy({ where: { chatId: { [Op.in]: chatIds } }, ...opts });
-  }
-  await Message.destroy({
-    where: { [Op.or]: [{ sender: userId }, { receiver: userId }] },
-    ...opts,
-  });
-
-  await EngagementSession.destroy({
-    where: { [Op.or]: [{ streamerId: userId }, { memberId: userId }] },
-    ...opts,
-  });
-  await ChatRequest.destroy({
-    where: { [Op.or]: [{ senderId: userId }, { receiverId: userId }] },
-    ...opts,
-  });
-  await CallRequest.destroy({
-    where: { [Op.or]: [{ callerId: userId }, { receiverId: userId }] },
-    ...opts,
-  });
-  await Gift.destroy({
-    where: { [Op.or]: [{ sender: userId }, { receiver: userId }] },
-    ...opts,
-  });
-  await CreditTransaction.destroy({ where: { userId }, ...opts });
-  await Notification.destroy({ where: { userId }, ...opts });
-
-  await Report.update(
-    { reviewedBy: null, reviewedAt: null },
-    { where: { reviewedBy: userId }, ...opts }
-  );
-  await Report.destroy({
-    where: { [Op.or]: [{ reporter: userId }, { reportedUser: userId }] },
-    ...opts,
-  });
-  await Block.destroy({
-    where: { [Op.or]: [{ blocker: userId }, { blocked: userId }] },
-    ...opts,
-  });
-  await Match.destroy({
-    where: { [Op.or]: [{ user1: userId }, { user2: userId }] },
-    ...opts,
-  });
-  await Story.destroy({ where: { userId }, ...opts });
-  await Chat.destroy({
-    where: { [Op.or]: [{ user1Id: userId }, { user2Id: userId }] },
-    ...opts,
-  });
-  await CrmEvent.destroy({ where: { userId }, ...opts });
-  await NewUserStreamerEmail.destroy({
-    where: { [Op.or]: [{ newUserId: userId }, { streamerUserId: userId }] },
-    ...opts,
-  });
-  await Compatibility.destroy({
-    where: { [Op.or]: [{ userLowId: userId }, { userHighId: userId }] },
-    ...opts,
-  });
-  // AI companion related rows (member or companion side)
-  await AiGiftEvent.destroy({
-    where: { [Op.or]: [{ memberId: userId }, { companionId: userId }] },
-    ...opts,
-  });
-  await AiCallbackRequest.destroy({
-    where: { [Op.or]: [{ memberId: userId }, { companionId: userId }] },
-    ...opts,
-  });
-  await AiCompanionPersona.destroy({ where: { userId }, ...opts });
-  await Profile.destroy({ where: { userId }, ...opts });
-};
 
 /** Create dating profiles: Super Admin, Admin, or Viewer (create + view only). */
 const canCreateDatingUsers = (req) => {
@@ -201,27 +107,6 @@ const canManageDatingUsers = (req) => {
 };
 
 const canPermanentlyDeleteDatingUsers = (req) => canManageDatingUsers(req);
-
-const permanentlyDeleteDatingUser = async (user) => {
-  const adminRoles = ['superadmin', 'admin', 'moderator', 'viewer', 'crm_streamer'];
-  if (adminRoles.includes(user.userType)) {
-    const err = new Error('Cannot delete admin or CRM staff users via this endpoint');
-    err.statusCode = 400;
-    throw err;
-  }
-
-  // Cancel Stripe billing before hard-delete so the member is not charged after removal.
-  try {
-    await cancelUserSubscription(user, { keepCredits: true });
-  } catch (err) {
-    console.error('permanentlyDeleteDatingUser subscription cancel:', err?.message || err);
-  }
-
-  await sequelize.transaction(async (t) => {
-    await purgeUserRelatedRecords(user.id, t);
-    await user.destroy({ transaction: t });
-  });
-};
 
 const sendCrmCreatedUserLoginLink = async (userId, email, firstName, req = null) => {
   try {
@@ -631,6 +516,11 @@ router.get('/users', protect, admin, async (req, res) => {
             ? 'regular'
             : { [Op.notIn]: ['superadmin', 'admin', 'moderator', 'viewer', 'crm_streamer'] },
       });
+
+      // AI companions are managed under AI Companions — keep them out of Streamers
+      if (type === 'streamers') {
+        andParts.push({ isAiCompanion: { [Op.or]: [false, null] } });
+      }
 
       const skipDummy =
         excludeDummy !== '0' && excludeDummy !== 'false' && (type === 'real' || type === 'all' || !type);
@@ -1522,6 +1412,9 @@ router.delete('/users', protect, superadmin, async (req, res) => {
             ? 'regular'
             : { [Op.notIn]: ['superadmin', 'admin', 'moderator', 'viewer', 'crm_streamer'] },
     };
+    if (type === 'streamers') {
+      where.isAiCompanion = { [Op.or]: [false, null] };
+    }
 
     const users = await User.findAll({
       where,
@@ -3297,7 +3190,11 @@ router.get('/streamer-engagement/sessions', protect, admin, async (req, res) => 
 router.get('/streamer-engagement/streamers', protect, admin, async (req, res) => {
   try {
     const streamers = await User.findAll({
-      where: { userType: { [Op.in]: ['streamer', 'talent'] }, isActive: true },
+      where: {
+        userType: { [Op.in]: ['streamer', 'talent'] },
+        isActive: true,
+        isAiCompanion: { [Op.or]: [false, null] },
+      },
       attributes: ['id', 'email', 'userType'],
       include: [
         {

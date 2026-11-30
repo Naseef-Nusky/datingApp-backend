@@ -14,6 +14,7 @@ import {
 import { protect, admin } from '../middleware/auth.js';
 import { markUserVerified, markUserUnverified } from '../utils/userCompliance.js';
 import { buildAiProfileDetails } from '../utils/aiCompanionProfileDefaults.js';
+import { permanentlyDeleteDatingUser } from '../utils/permanentlyDeleteDatingUser.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
@@ -46,6 +47,120 @@ router.get('/', ...requireFullAdmin, async (req, res) => {
     });
   } catch (e) {
     console.error('List AI companions error:', e);
+    res.status(500).json({ message: 'Server error', error: e.message });
+  }
+});
+
+/**
+ * Convert an existing dating profile (user/streamer) into an AI companion.
+ * Keeps photos, bio, chats; adds AI persona + flags.
+ * POST /api/admin/ai-companions/convert/:userId
+ */
+router.post('/convert/:userId', ...requireFullAdmin, async (req, res) => {
+  try {
+    const user = await User.findByPk(req.params.userId, {
+      include: [
+        { model: Profile, as: 'profile' },
+        { model: AiCompanionPersona, as: 'aiPersona' },
+      ],
+    });
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    if (user.isAiCompanion) {
+      return res.status(400).json({ message: 'This profile is already an AI companion' });
+    }
+    if (user.userType === 'admin') {
+      return res.status(400).json({ message: 'Admin accounts cannot be converted to AI companions' });
+    }
+    if (!user.profile) {
+      return res.status(400).json({ message: 'User has no profile to convert' });
+    }
+
+    const firstName = user.profile.firstName || 'Companion';
+    const age = user.profile.age || 25;
+    const gender = ['male', 'female', 'other'].includes(user.profile.gender)
+      ? user.profile.gender
+      : 'female';
+    const details = buildAiProfileDetails({ firstName, age, gender });
+
+    const {
+      humourStyle = 'warm',
+      messageLength = 'medium',
+      emojiUse = 'light',
+      characterBrief = '',
+      welcomeEnabled = true,
+    } = req.body || {};
+
+    await user.update({
+      isAiCompanion: true,
+      isAdminCreated: true,
+      userType: 'streamer',
+      registrationComplete: true,
+      isFreeUser: false,
+      isActive: true,
+    });
+
+    const profileUpdates = {};
+    if (!user.profile.location?.city) profileUpdates.location = details.location;
+    if (!user.profile.lifestyle || !Object.keys(user.profile.lifestyle || {}).length) {
+      profileUpdates.lifestyle = details.lifestyle;
+    }
+    if (!Array.isArray(user.profile.interests) || !user.profile.interests.length) {
+      profileUpdates.interests = details.interests;
+    }
+    if (!user.profile.preferences?.lookingFor && !user.profile.preferences?.seeking) {
+      profileUpdates.preferences = details.preferences;
+    }
+    profileUpdates.isOnline = true;
+    profileUpdates.lastSeen = new Date();
+    if (Object.keys(profileUpdates).length) {
+      if (profileUpdates.location) user.profile.changed('location', true);
+      if (profileUpdates.lifestyle) user.profile.changed('lifestyle', true);
+      if (profileUpdates.interests) user.profile.changed('interests', true);
+      if (profileUpdates.preferences) user.profile.changed('preferences', true);
+      await user.profile.update(profileUpdates);
+    }
+
+    let persona = user.aiPersona;
+    if (!persona) {
+      persona = await AiCompanionPersona.create({
+        userId: user.id,
+        displayLabel: `${firstName} – AI companion`,
+        characterBrief:
+          characterBrief ||
+          user.profile.bio ||
+          `${firstName} is a warm AI companion.`,
+        humourStyle,
+        messageLength,
+        emojiUse,
+        conversationHabits: 'Stay consistent; remember member details; ask follow-ups.',
+        favouriteGiftIds: [],
+        giftPreferencesNotes: '',
+        giftSuggestMinHours: 72,
+        giftSuggestMinActiveDays: 2,
+        welcomeEnabled: Boolean(welcomeEnabled),
+        isActive: true,
+      });
+    } else {
+      await persona.update({
+        isActive: true,
+        welcomeEnabled: Boolean(welcomeEnabled),
+        ...(characterBrief ? { characterBrief } : {}),
+      });
+    }
+
+    const refreshed = await User.findByPk(user.id, {
+      include: [
+        { model: Profile, as: 'profile' },
+        { model: AiCompanionPersona, as: 'aiPersona' },
+      ],
+    });
+
+    res.json({
+      message: 'Profile converted to AI companion',
+      companion: serializeCompanion(refreshed),
+    });
+  } catch (e) {
+    console.error('Convert to AI companion error:', e);
     res.status(500).json({ message: 'Server error', error: e.message });
   }
 });
@@ -205,7 +320,11 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       if (age != null) p.age = parseInt(age, 10);
       if (bio != null) p.bio = bio;
       if (interests != null) p.interests = interests;
-      if (photos != null) p.photos = photos;
+      if (photos != null) {
+        p.photos = Array.isArray(photos) ? photos : [];
+        user.profile.photos = p.photos;
+        user.profile.changed('photos', true);
+      }
       if (hometown != null) {
         p.location = {
           ...(user.profile.location || {}),
@@ -213,6 +332,7 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
           country: 'USA',
           isAutoDetected: false,
         };
+        user.profile.changed('location', true);
       }
       if (typeof isOnline === 'boolean') {
         p.isOnline = isOnline;
@@ -314,6 +434,57 @@ router.get('/:id/chats', ...requireFullAdmin, async (req, res) => {
     res.json({ companionId: companion.id, conversations });
   } catch (e) {
     console.error('AI companion chats error:', e);
+    res.status(500).json({ message: 'Server error', error: e.message });
+  }
+});
+
+/**
+ * Permanently delete ALL AI companions.
+ * DELETE /api/admin/ai-companions
+ */
+router.delete('/', ...requireFullAdmin, async (req, res) => {
+  try {
+    const rows = await User.findAll({ where: { isAiCompanion: true } });
+    let deleted = 0;
+    const errors = [];
+    for (const user of rows) {
+      try {
+        await permanentlyDeleteDatingUser(user);
+        deleted += 1;
+      } catch (err) {
+        errors.push({ id: user.id, email: user.email, error: err.message });
+      }
+    }
+    res.json({
+      message: `Deleted ${deleted} AI companion(s)`,
+      deleted,
+      failed: errors.length,
+      errors: errors.slice(0, 20),
+    });
+  } catch (e) {
+    console.error('Delete all AI companions error:', e);
+    res.status(500).json({ message: 'Server error', error: e.message });
+  }
+});
+
+/**
+ * Permanently delete an AI companion and related chats/persona data.
+ * DELETE /api/admin/ai-companions/:id
+ */
+router.delete('/:id', ...requireFullAdmin, async (req, res) => {
+  try {
+    const user = await User.findByPk(req.params.id);
+    if (!user?.isAiCompanion) {
+      return res.status(404).json({ message: 'AI companion not found' });
+    }
+    const name = user.email;
+    await permanentlyDeleteDatingUser(user);
+    res.json({ message: 'AI companion permanently deleted', deleted: name });
+  } catch (e) {
+    console.error('Delete AI companion error:', e);
+    if (e.statusCode === 400) {
+      return res.status(400).json({ message: e.message });
+    }
     res.status(500).json({ message: 'Server error', error: e.message });
   }
 });
