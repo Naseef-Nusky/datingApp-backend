@@ -32,6 +32,9 @@ import {
   CreditTransaction,
   Block,
   Compatibility,
+  AiCallbackRequest,
+  AiGiftEvent,
+  AiCompanionPersona,
 } from '../models/index.js';
 import { protect, admin, superadmin, notCrmStreamerStaff } from '../middleware/auth.js';
 import {
@@ -84,6 +87,7 @@ import {
   formatDuration,
   secondsToHours,
 } from '../utils/engagementTracking.js';
+import { cancelUserSubscription } from '../utils/cancelUserSubscription.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -171,6 +175,16 @@ const purgeUserRelatedRecords = async (userId, transaction = null) => {
     where: { [Op.or]: [{ userLowId: userId }, { userHighId: userId }] },
     ...opts,
   });
+  // AI companion related rows (member or companion side)
+  await AiGiftEvent.destroy({
+    where: { [Op.or]: [{ memberId: userId }, { companionId: userId }] },
+    ...opts,
+  });
+  await AiCallbackRequest.destroy({
+    where: { [Op.or]: [{ memberId: userId }, { companionId: userId }] },
+    ...opts,
+  });
+  await AiCompanionPersona.destroy({ where: { userId }, ...opts });
   await Profile.destroy({ where: { userId }, ...opts });
 };
 
@@ -194,6 +208,13 @@ const permanentlyDeleteDatingUser = async (user) => {
     const err = new Error('Cannot delete admin or CRM staff users via this endpoint');
     err.statusCode = 400;
     throw err;
+  }
+
+  // Cancel Stripe billing before hard-delete so the member is not charged after removal.
+  try {
+    await cancelUserSubscription(user, { keepCredits: true });
+  } catch (err) {
+    console.error('permanentlyDeleteDatingUser subscription cancel:', err?.message || err);
   }
 
   await sequelize.transaction(async (t) => {

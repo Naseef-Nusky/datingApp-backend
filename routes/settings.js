@@ -2,6 +2,7 @@ import express from 'express';
 import { Op } from 'sequelize';
 import { User } from '../models/index.js';
 import { protect } from '../middleware/auth.js';
+import { cancelUserSubscription } from '../utils/cancelUserSubscription.js';
 
 const router = express.Router();
 
@@ -137,9 +138,10 @@ router.put('/', protect, async (req, res) => {
         updatedAt: new Date().toISOString(),
       };
 
-      // For CRM / admin visibility: mark users who requested delete profile as inactive.
+      // Delete profile: deactivate + cancel Stripe/local subscription so billing stops.
       if (manageAccountOption === 'delete-profile') {
         user.isActive = false;
+        await cancelUserSubscription(user, { keepCredits: true });
       }
 
       // For "turn-off-email", we disable all email notifications below.

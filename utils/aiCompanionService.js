@@ -305,6 +305,19 @@ export async function createCompanionOutboundMessage({
     });
   }
 
+  // Email + in-app notification (traffic / re-engagement)
+  try {
+    const companionUser = await User.findByPk(companionId, {
+      include: [{ model: Profile, as: 'profile' }],
+    });
+    if (companionUser) {
+      const { notifyNewMessage } = await import('./notificationService.js');
+      await notifyNewMessage(memberId, companionUser, cleanContent, message.id);
+    }
+  } catch (notifyErr) {
+    console.error('[AI Companion] notify email error:', notifyErr.message);
+  }
+
   return { message, chat };
 }
 
@@ -579,7 +592,7 @@ export async function handleMemberMessageToAiCompanion({
   if (!member) return null;
 
   // Natural typing delay (feels more like a real chat)
-  const typingMs = 1200 + Math.floor(Math.random() * 2200);
+  const typingMs = 400 + Math.floor(Math.random() * 800);
   await new Promise((r) => setTimeout(r, typingMs));
 
   if (STOP_GIFT_PATTERNS.test(memberMessage || '')) {
@@ -672,17 +685,128 @@ export async function handleCallAttemptToAiCompanion({ callerId, companionId, ca
   return true;
 }
 
-export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
-  const site = await getSiteSettings();
-  if (site.enableAiCompanions === false) return [];
+function pickOne(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
 
+function interestHook(companion) {
+  const interests = companion.profile?.interests;
+  if (Array.isArray(interests) && interests.length) {
+    return String(interests[Math.floor(Math.random() * interests.length)]).toLowerCase();
+  }
+  const brief = String(companion.aiPersona?.characterBrief || companion.profile?.bio || '');
+  const m = brief.match(/\b(music|travel|food|coffee|hiking|books?|art|wine|fitness|gaming|sports?|cooking|movies?|festivals?|gardening)\b/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+/** Persona-aware first message — jump straight into chat (no "welcome"). */
+function buildWelcomeMessage(companion) {
+  const name = companion.profile?.firstName || 'hey';
+  const humour = String(companion.aiPersona?.humourStyle || 'warm').toLowerCase();
+  const length = String(companion.aiPersona?.messageLength || 'medium').toLowerCase();
+  const emojiUse = String(companion.aiPersona?.emojiUse || 'light').toLowerCase();
+  const hook = interestHook(companion);
+  const e = (s) => (emojiUse === 'none' ? '' : emojiUse === 'frequent' ? ` ${s}` : Math.random() > 0.45 ? ` ${s}` : '');
+
+  const byHumour = {
+    dry: [
+      () => `${name} here. what's the story.`,
+      () => `hi. i'm ${name}. not big on small talk — what are you into?`,
+      () => `${name}. anything interesting about you.`,
+    ],
+    witty: [
+      () => `well well — ${name} checking in. what dragged you here tonight?`,
+      () => `hi, ${name}. algorithm put us here — what's your deal?`,
+      () => `${name} here. if this is awkward, blame me — how's your day going?`,
+    ],
+    flirty: [
+      () => `hey${e('😉')} ${name} here. how's your night looking?`,
+      () => `hi stranger${e('✨')} i'm ${name}. tell me something fun about you.`,
+      () => `${name} sliding in${e('😊')} what are you up to right now?`,
+    ],
+    playful: [
+      () => `yoo it's ${name}${e('😄')} spill — day going okay?`,
+      () => `hey hey${e('👋')} ${name} in the chat. what are you into?`,
+      () => `${name} popping by${e('🙂')} how's it feeling over there?`,
+    ],
+    cheeky: [
+      () => `kidding aside${e('😏')} i'm ${name}. hi — what are you up to?`,
+      () => `${name} here. don't leave me hanging — say hi back.`,
+      () => `hey you${e('😉')} ${name}. figure someone should make the first move.`,
+    ],
+    warm: [
+      () => `hi, i'm ${name}${e('🙂')} how's your day going?`,
+      () => `hey${e('💛')} ${name} here. nice to meet you — what are you up to?`,
+      () => `hey${e('😊')} i'm ${name}. hope you're having a good one — anything on your mind?`,
+    ],
+    caring: [
+      () => `hi love, it's ${name}${e('🙂')} how are you feeling today?`,
+      () => `hey, i'm ${name}. i'm here if you want a friendly chat — how's your day?`,
+      () => `${name} here${e('🌸')} anything on your mind tonight?`,
+    ],
+    thoughtful: [
+      () => `hello — ${name} here. what's been on your mind lately?`,
+      () => `hi, i'm ${name}. what are you hoping to find here?`,
+      () => `${name}. how has your week been so far?`,
+    ],
+    sophisticated: [
+      () => `hello, i'm ${name}. hope you're having a lovely evening — what brought you online?`,
+      () => `${name} here. any favourite ${hook || 'topics'} you like talking about?`,
+      () => `hi — ${name}. pleased to meet you. how has your day been?`,
+    ],
+    fun: [
+      () => `heeey it's ${name}${e('🎉')} what's the vibe today?`,
+      () => `${name} checking in${e('✨')} tell me something random.`,
+      () => `hihi ${name} here${e('😄')} ready for good chat energy?`,
+    ],
+    shy: [
+      () => `um hi... i'm ${name}${e('🙂')} thought i'd say hello. no pressure.`,
+      () => `hey, ${name} here. a bit nervous messaging first — how are you?`,
+      () => `hi${e('😊')} ${name}. just a quiet hello if you're around.`,
+    ],
+    professional: [
+      () => `hi, i'm ${name}. how's your day going so far?`,
+      () => `${name} here. figured i'd introduce myself — what are you looking for?`,
+      () => `hello — ${name}. nice to meet you. what are you into?`,
+    ],
+    'laid-back': [
+      () => `hey${e('🤙')} ${name} here. how's it going?`,
+      () => `${name}. no rush — day treating you alright?`,
+      () => `yo it's ${name}${e('🙂')} hang out whenever. what are you up to?`,
+    ],
+  };
+
+  const pool = byHumour[humour] || byHumour.warm;
+  let msg = pickOne(pool)();
+
+  if (hook && !msg.toLowerCase().includes(hook) && Math.random() > 0.4) {
+    const extras = {
+      short: ` into ${hook}?`,
+      medium: ` also — are you into ${hook} at all?`,
+      long: ` by the way, i've been into ${hook} lately — you into that too, or something totally different?`,
+    };
+    msg = `${msg.replace(/\?$/, '')}${extras[length] || extras.medium}`;
+  } else if (length === 'long' && msg.split(/\s+/).length < 18) {
+    msg = `${msg} no rush to reply — just thought a friendly hello might be nice.`;
+  } else if (length === 'short') {
+    msg = msg
+      .replace(/\s*—\s*/g, '. ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const parts = msg.split(/(?<=[.!?])\s+/);
+    if (parts.length > 2) msg = parts.slice(0, 2).join(' ');
+  }
+
+  return msg.trim();
+}
+
+async function pickWelcomeCompanions(newUserId, site) {
   const member = await User.findByPk(newUserId, {
     include: [{ model: Profile, as: 'profile' }],
   });
   if (!member?.profile || member.userType !== 'regular') return [];
 
   const seeking = member.profile.preferences?.seeking || member.profile.preferences?.lookingFor || null;
-  // Prefer opposite gender when seeking is set
   let genderFilter = null;
   if (seeking === 'male' || seeking === 'men') genderFilter = 'male';
   if (seeking === 'female' || seeking === 'women') genderFilter = 'female';
@@ -711,22 +835,161 @@ export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
   if (!companions.length) return [];
 
   const shuffled = companions.sort(() => Math.random() - 0.5);
-  const max = Math.min(Number(site.aiCompanionWelcomeMax) || 2, shuffled.length);
-  const chosen = shuffled.slice(0, max);
+  const max = Math.min(Number(site.aiCompanionWelcomeMax) || 10, shuffled.length);
+  return shuffled.slice(0, max);
+}
+
+/**
+ * Three-wave welcome timing (defaults):
+ * - Wave 1: 3 msgs within 1 min
+ * - Wave 2: 4 msgs within next 2 min
+ * - Wave 3: 3 msgs within next 3 min
+ */
+function welcomeDelayMsForIndex(index, site) {
+  const wave1Count = Math.max(0, Number(site.aiCompanionWelcomeWave1Count) || 3);
+  const wave2Count = Math.max(0, Number(site.aiCompanionWelcomeWave2Count) || 4);
+  const wave3Count = Math.max(0, Number(site.aiCompanionWelcomeWave3Count) || 3);
+  const wave1WindowMs = Math.max(20_000, (Number(site.aiCompanionWelcomeWave1WindowMinutes) || 1) * 60 * 1000);
+  const wave2WindowMs = Math.max(20_000, (Number(site.aiCompanionWelcomeWave2WindowMinutes) || 2) * 60 * 1000);
+  const wave3WindowMs = Math.max(20_000, (Number(site.aiCompanionWelcomeWave3WindowMinutes) || 3) * 60 * 1000);
+
+  if (index < wave1Count) {
+    const slot = (index + 1) / (wave1Count + 1);
+    const jitter = Math.floor(Math.random() * 8_000);
+    return Math.max(5_000, Math.floor(slot * wave1WindowMs) + jitter);
+  }
+
+  if (index < wave1Count + wave2Count) {
+    const i2 = index - wave1Count;
+    const slot = (i2 + 1) / (Math.max(wave2Count, 1) + 1);
+    const jitter = Math.floor(Math.random() * 10_000);
+    return Math.floor(wave1WindowMs + slot * wave2WindowMs + jitter);
+  }
+
+  const i3 = index - wave1Count - wave2Count;
+  const slot = (i3 + 1) / (Math.max(wave3Count, 1) + 1);
+  const jitter = Math.floor(Math.random() * 12_000);
+  return Math.floor(wave1WindowMs + wave2WindowMs + slot * wave3WindowMs + jitter);
+}
+
+/** Send all matching welcome messages immediately (used by tests / manual trigger). */
+export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
+  const site = await getSiteSettings();
+  if (site.enableAiCompanions === false) return [];
+
+  const chosen = await pickWelcomeCompanions(newUserId, site);
   const results = [];
 
   for (const c of chosen) {
-    const name = c.profile?.firstName || 'Hey';
-    const content = `hey it's ${name} 🙂 saw you just joined, how's your day going?`;
     const out = await createCompanionOutboundMessage({
       companionId: c.id,
       memberId: newUserId,
-      content,
+      content: buildWelcomeMessage(c),
       io,
     });
     results.push(out);
   }
   return results;
+}
+
+/**
+ * Schedule staggered welcome messages in three waves (default 10 total):
+ * 3 within 1 min → 4 within next 2 min → 3 within next 3 min.
+ */
+export async function scheduleWelcomeFromMatchingCompanions(newUserId, io = null) {
+  const site = await getSiteSettings();
+  if (site.enableAiCompanions === false) return { scheduled: 0, delaysMs: [] };
+
+  const wave1 = Math.max(0, Number(site.aiCompanionWelcomeWave1Count) || 3);
+  const wave2 = Math.max(0, Number(site.aiCompanionWelcomeWave2Count) || 4);
+  const wave3 = Math.max(0, Number(site.aiCompanionWelcomeWave3Count) || 3);
+  const targetCount = Math.min(
+    Number(site.aiCompanionWelcomeMax) || wave1 + wave2 + wave3,
+    wave1 + wave2 + wave3
+  );
+  const chosen = await pickWelcomeCompanions(newUserId, {
+    ...site,
+    aiCompanionWelcomeMax: targetCount,
+  });
+  if (!chosen.length) return { scheduled: 0, delaysMs: [] };
+
+  const delaysMs = [];
+
+  chosen.forEach((c, i) => {
+    const delayMs = welcomeDelayMsForIndex(i, site);
+    delaysMs.push(delayMs);
+    const name = c.profile?.firstName || 'Hey';
+    const content = buildWelcomeMessage(c);
+
+    setTimeout(() => {
+      createCompanionOutboundMessage({
+        companionId: c.id,
+        memberId: newUserId,
+        content,
+        io,
+      }).catch((err) =>
+        console.error(`AI companion welcome (${name}):`, err.message)
+      );
+    }, delayMs);
+  });
+
+  return { scheduled: chosen.length, delaysMs };
+}
+
+/** Soft check-in copy for inactive members (re-engagement). */
+export function buildReengageMessage(companion) {
+  const name = companion.profile?.firstName || 'hey';
+  const humour = String(companion.aiPersona?.humourStyle || 'warm').toLowerCase();
+  const pools = {
+    dry: [
+      () => `${name}. been quiet around here. still around?`,
+      () => `hi. ${name}. figured i'd ping you since chat went quiet.`,
+    ],
+    witty: [
+      () => `${name} checking the pulse — inbox been lonely. how have you been?`,
+      () => `well well, ${name} again. vanish act or just busy?`,
+    ],
+    flirty: [
+      () => `hey${' 😉'} missed chatting with you. free for a little catch-up?`,
+      () => `${name} here — thought of you and had to say hi again.`,
+    ],
+    playful: [
+      () => `yoo ${name} 😄 where you been? drop me a line when you're free.`,
+      () => `hey hey — ${name} popping back in. miss the banter?`,
+    ],
+    warm: [
+      () => `hi, it's ${name} 🙂 just checking in — how are you doing?`,
+      () => `hey from ${name}. hope you're well. would love to hear from you.`,
+    ],
+    caring: [
+      () => `hi love, ${name} here. been thinking of you — everything okay?`,
+      () => `${name} checking in gently. no pressure, just a hello.`,
+    ],
+  };
+  const pool = pools[humour] || pools.warm;
+  return pickOne(pool)();
+}
+
+/**
+ * Send a re-engagement AI message to an inactive member (also emails via notify).
+ */
+export async function sendReengageMessageToMember(memberId, io = null) {
+  const site = await getSiteSettings();
+  if (site.enableAiCompanions === false || site.aiCompanionReengageEnabled === false) {
+    return null;
+  }
+  const chosen = await pickWelcomeCompanions(memberId, {
+    ...site,
+    aiCompanionWelcomeMax: Math.max(1, Number(site.aiCompanionReengageBatchSize) || 1),
+  });
+  if (!chosen.length) return null;
+  const companion = chosen[0];
+  return createCompanionOutboundMessage({
+    companionId: companion.id,
+    memberId,
+    content: buildReengageMessage(companion),
+    io,
+  });
 }
 
 export { CALL_REQUEST_PATTERNS };

@@ -258,7 +258,8 @@ router.post('/refill-checkout-session', protect, async (req, res) => {
     if (!stripe) {
       return res.status(503).json({ message: 'Stripe is not configured. Set STRIPE_SECRET_KEY in .env' });
     }
-    const { packId, returnPath } = req.body;
+    const { packId, returnPath, platform } = req.body;
+    if (platform === 'mobile') req.clientPlatform = 'mobile';
     if (!packId) {
       return res.status(400).json({ message: 'Missing refill pack id' });
     }
@@ -430,7 +431,8 @@ router.post('/create-checkout-session', protect, async (req, res) => {
     if (!stripe) {
       return res.status(503).json({ message: 'Stripe is not configured. Set STRIPE_SECRET_KEY in .env' });
     }
-    const { plan } = req.body;
+    const { plan, returnPath, platform } = req.body;
+    if (platform === 'mobile') req.clientPlatform = 'mobile';
     if (!SUBSCRIPTION_PLANS[plan]) {
       return res.status(400).json({ message: 'Invalid subscription plan' });
     }
@@ -463,6 +465,10 @@ router.post('/create-checkout-session', protect, async (req, res) => {
     const credits = getCreditsForPlan(plan, packConfig);
     const displayLabel = packConfig?.creditsLabel?.trim() || `${credits} Credits/Mo`;
     const priceId = await getOrCreateStripeSubscriptionPrice(plan, displayLabel, credits, amountCents);
+    const safeReturnPath =
+      typeof returnPath === 'string' && returnPath.startsWith('/') && !returnPath.startsWith('//')
+        ? returnPath
+        : '/dashboard';
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       payment_method_types: ['card'],
@@ -473,12 +479,12 @@ router.post('/create-checkout-session', protect, async (req, res) => {
         },
       ],
       success_url: buildStripeCheckoutRedirectUrl(req, {
-        returnPath: '/dashboard',
+        returnPath: safeReturnPath,
         flow: 'upgrade',
         status: 'success',
       }),
       cancel_url: buildStripeCheckoutRedirectUrl(req, {
-        returnPath: '/dashboard',
+        returnPath: safeReturnPath,
         flow: 'upgrade',
         status: 'cancelled',
       }),
@@ -824,23 +830,8 @@ router.post('/cancel-subscription', protect, async (req, res) => {
   try {
     const user = await User.findByPk(req.user.id);
     if (!user) return res.status(404).json({ message: 'User not found' });
-    if (user.stripeSubscriptionId && stripe) {
-      try {
-        await stripe.subscriptions.cancel(user.stripeSubscriptionId);
-      } catch (err) {
-        console.error('Stripe cancel subscription error:', err.message);
-        // Still clear local state so user is not stuck
-      }
-    }
-    await user.update({
-      subscriptionPlan: 'free',
-      monthlyCreditRefill: 0,
-      subscriptionExpires: null,
-      subscriptionCancelledAt: new Date(),
-      subscriptionEndsAt: user.subscriptionExpires || null, // keep ending date for CRM
-      stripeSubscriptionId: null,
-      stripeCustomerId: null,
-    });
+    const { cancelUserSubscription } = await import('../utils/cancelUserSubscription.js');
+    await cancelUserSubscription(user, { keepCredits: true });
     res.json({ message: 'Subscription cancelled' });
   } catch (error) {
     console.error('Cancel subscription error:', error);

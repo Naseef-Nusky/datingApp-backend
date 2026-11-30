@@ -88,13 +88,36 @@ export function getMobileStripeBridgeBase() {
 /**
  * Base URL for Stripe Checkout success/cancel redirects.
  * Mobile → HTTPS bridge on the API (redirects into the app WebView).
- * Web → FRONTEND_URL (marketing site).
+ * Web → prefer the browser Origin that started checkout (local Vite), else FRONTEND_URL.
+ * Local/dev must not send users to production or confirm-payment never updates this DB.
  */
 export function getStripeCheckoutReturnBase(req) {
-  if (isMobileClient(req)) {
+  if (isMobileClient(req) || req?.body?.platform === 'mobile') {
     return getMobileStripeBridgeBase();
   }
-  return normalizeUrl(process.env.FRONTEND_URL || process.env.LOCAL_FRONTEND_URL || 'http://localhost:3000');
+
+  const origin = req?.get?.('Origin') || req?.get?.('Referer');
+  if (origin) {
+    try {
+      const u = new URL(origin);
+      const host = u.hostname;
+      if (host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0') {
+        return normalizeUrl(`${u.protocol}//${u.host}`);
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (process.env.NODE_ENV === 'development') {
+    return normalizeUrl(
+      process.env.LOCAL_FRONTEND_URL || 'http://localhost:5173'
+    );
+  }
+
+  return normalizeUrl(
+    process.env.FRONTEND_URL || process.env.LOCAL_FRONTEND_URL || 'http://localhost:5173'
+  );
 }
 
 /**

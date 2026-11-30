@@ -10,6 +10,7 @@ import connectDB, { sequelize } from '../config/database.js';
 import '../models/index.js';
 import { User, Profile, AiCompanionPersona } from '../models/index.js';
 import { ensureAiCompanionSchema } from '../utils/ensureAiCompanionSchema.js';
+import { buildAiProfileDetails } from '../utils/aiCompanionProfileDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const WOMEN = [
@@ -45,6 +46,7 @@ const MEN = [
 
 async function createCompanion({ firstName, age, gender, humour, length, emoji, brief }) {
   const email = `ai.${firstName.toLowerCase()}.${uuidv4().slice(0, 6)}@vantagedating.internal`;
+  const details = buildAiProfileDetails({ firstName, age, gender });
   const user = await User.create({
     email,
     password: `AiSeed!${uuidv4()}`,
@@ -53,8 +55,8 @@ async function createCompanion({ firstName, age, gender, humour, length, emoji, 
     isAdminCreated: true,
     isActive: true,
     registrationComplete: true,
-    isVerified: true,
-    verificationStatus: 'verified',
+    isVerified: false,
+    verificationStatus: 'pending',
     isFreeUser: false,
   });
 
@@ -65,10 +67,11 @@ async function createCompanion({ firstName, age, gender, humour, length, emoji, 
     age,
     gender,
     bio: brief,
-    interests: ['Travel', 'Music', 'Cooking', 'Movies'].slice(0, 2 + (age % 3)),
+    interests: details.interests,
     photos: [],
-    location: { city: 'Worldwide' },
-    preferences: { seeking: gender === 'male' ? 'female' : 'male' },
+    location: details.location,
+    lifestyle: details.lifestyle,
+    preferences: details.preferences,
     isOnline: true,
     lastSeen: new Date(),
   });

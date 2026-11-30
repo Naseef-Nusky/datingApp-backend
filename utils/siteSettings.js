@@ -15,10 +15,23 @@ export const DEFAULT_SITE_SETTINGS = {
   newUserStreamerEmailDelayMinutes: 60,
   /** AI companion chatbot profiles (auto-reply, welcome, gift tips). */
   enableAiCompanions: true,
-  /** Minutes after registration before AI welcome message. */
-  aiCompanionWelcomeDelayMinutes: 5,
-  /** Max AI companions that may welcome a new user. */
-  aiCompanionWelcomeMax: 2,
+  /** Max AI companions that may welcome a new user (wave1 + wave2 + wave3). */
+  aiCompanionWelcomeMax: 10,
+  /** First wave: msgs within first window (default 3 within 1 min). */
+  aiCompanionWelcomeWave1Count: 3,
+  aiCompanionWelcomeWave1WindowMinutes: 1,
+  /** Second wave: msgs within next window (default 4 within next 2 min). */
+  aiCompanionWelcomeWave2Count: 4,
+  aiCompanionWelcomeWave2WindowMinutes: 2,
+  /** Third wave: msgs within next window (default 3 within next 3 min). */
+  aiCompanionWelcomeWave3Count: 3,
+  aiCompanionWelcomeWave3WindowMinutes: 3,
+  /** Re-engage members with no chat activity for N days via random AI messages (+ email). */
+  aiCompanionReengageEnabled: true,
+  aiCompanionReengageInactiveDays: 2,
+  aiCompanionReengageCooldownHours: 48,
+  aiCompanionReengageMaxPerRun: 40,
+  aiCompanionReengageBatchSize: 1,
 };
 
 let cache = { value: null, at: 0 };

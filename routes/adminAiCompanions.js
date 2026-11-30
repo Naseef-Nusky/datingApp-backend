@@ -11,6 +11,7 @@ import {
 } from '../models/index.js';
 import { protect, admin } from '../middleware/auth.js';
 import { markUserVerified, markUserUnverified } from '../utils/userCompliance.js';
+import { buildAiProfileDetails } from '../utils/aiCompanionProfileDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
@@ -87,6 +88,8 @@ router.post(
 
       const email = `ai.companion.${uuidv4().slice(0, 8)}@vantagedating.internal`;
       const password = `AiComp!${uuidv4()}`;
+      const ageNum = parseInt(age, 10);
+      const details = buildAiProfileDetails({ firstName, age: ageNum, gender });
 
       const user = await User.create({
         email,
@@ -96,8 +99,8 @@ router.post(
         isAdminCreated: true,
         isActive: Boolean(isActive),
         registrationComplete: true,
-        isVerified: true,
-        verificationStatus: 'verified',
+        isVerified: false,
+        verificationStatus: 'pending',
         isFreeUser: false,
       });
 
@@ -106,14 +109,15 @@ router.post(
         firstName,
         lastName,
         gender,
-        age: parseInt(age, 10),
+        age: ageNum,
         bio,
-        interests: Array.isArray(interests) ? interests : [],
+        interests: Array.isArray(interests) && interests.length ? interests : details.interests,
         photos: Array.isArray(photos) ? photos : [],
-        location: hometown ? { city: hometown } : {},
-        preferences: {
-          seeking: gender === 'male' ? 'female' : 'male',
-        },
+        location: hometown
+          ? { city: hometown, country: 'USA', isAutoDetected: false }
+          : details.location,
+        lifestyle: details.lifestyle,
+        preferences: details.preferences,
         isOnline: true,
         lastSeen: new Date(),
       });
@@ -200,7 +204,14 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       if (bio != null) p.bio = bio;
       if (interests != null) p.interests = interests;
       if (photos != null) p.photos = photos;
-      if (hometown != null) p.location = { ...(user.profile.location || {}), city: hometown };
+      if (hometown != null) {
+        p.location = {
+          ...(user.profile.location || {}),
+          city: hometown || 'New York',
+          country: 'USA',
+          isAutoDetected: false,
+        };
+      }
       if (typeof isOnline === 'boolean') {
         p.isOnline = isOnline;
         if (isOnline) p.lastSeen = new Date();

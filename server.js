@@ -378,19 +378,8 @@ io.on('connection', (socket) => {
       return;
     }
 
-    const callAccess = await checkCanStartCall(callerId, data.callType);
-    if (!callAccess.allowed) {
-      socket.emit('call-request-error', {
-        message: callAccess.message,
-        code: callAccess.code,
-        required: callAccess.required,
-        balance: callAccess.balance,
-        costPerMinute: callAccess.costPerMinute,
-      });
-      return;
-    }
-
-    // AI companions cannot take live calls — reply in chat + optional staff callback flow
+    // AI companions cannot take live calls — handle before subscription/credit gates
+    // so members with credits (but expired plan) don't get a misleading upgrade popup.
     try {
       const aiTarget = await isActiveAiCompanion(receiverId);
       if (aiTarget) {
@@ -409,6 +398,18 @@ io.on('connection', (socket) => {
       }
     } catch (aiCallErr) {
       console.error('[SERVER] AI companion call intercept error:', aiCallErr.message);
+    }
+
+    const callAccess = await checkCanStartCall(callerId, data.callType);
+    if (!callAccess.allowed) {
+      socket.emit('call-request-error', {
+        message: callAccess.message,
+        code: callAccess.code,
+        required: callAccess.required,
+        balance: callAccess.balance,
+        costPerMinute: callAccess.costPerMinute,
+      });
+      return;
     }
     
     console.log(`🔍 [SERVER] Looking for receiver in room: ${roomName}`);
@@ -985,6 +986,17 @@ const startServer = async () => {
       startMobileCompatibilityEmailScheduler();
     } catch (error) {
       console.warn('⚠️ Could not start mobile compatibility email scheduler:', error.message);
+    }
+
+    try {
+      const {
+        startAiCompanionReengageScheduler,
+        setAiCompanionReengageIo,
+      } = await import('./utils/aiCompanionReengageScheduler.js');
+      setAiCompanionReengageIo(io);
+      startAiCompanionReengageScheduler();
+    } catch (error) {
+      console.warn('⚠️ Could not start AI companion re-engage scheduler:', error.message);
     }
 
     // Close idle chat engagement sessions every 2 minutes
