@@ -971,25 +971,32 @@ export function buildReengageMessage(companion) {
 }
 
 /**
- * Send a re-engagement AI message to an inactive member (also emails via notify).
+ * Send re-engagement message(s) from random AI companions (traffic / check-in).
+ * Batch size from site settings — each is a different random AI.
  */
 export async function sendReengageMessageToMember(memberId, io = null) {
   const site = await getSiteSettings();
   if (site.enableAiCompanions === false || site.aiCompanionReengageEnabled === false) {
-    return null;
+    return [];
   }
+  const batch = Math.max(1, Math.min(5, Number(site.aiCompanionReengageBatchSize) || 2));
   const chosen = await pickWelcomeCompanions(memberId, {
     ...site,
-    aiCompanionWelcomeMax: Math.max(1, Number(site.aiCompanionReengageBatchSize) || 1),
+    aiCompanionWelcomeMax: batch,
   });
-  if (!chosen.length) return null;
-  const companion = chosen[0];
-  return createCompanionOutboundMessage({
-    companionId: companion.id,
-    memberId,
-    content: buildReengageMessage(companion),
-    io,
-  });
+  if (!chosen.length) return [];
+
+  const results = [];
+  for (const companion of chosen) {
+    const out = await createCompanionOutboundMessage({
+      companionId: companion.id,
+      memberId,
+      content: buildReengageMessage(companion),
+      io,
+    });
+    results.push(out);
+  }
+  return results;
 }
 
 export { CALL_REQUEST_PATTERNS };

@@ -26,12 +26,18 @@ export const DEFAULT_SITE_SETTINGS = {
   /** Third wave: msgs within next window (default 3 within next 3 min). */
   aiCompanionWelcomeWave3Count: 3,
   aiCompanionWelcomeWave3WindowMinutes: 3,
-  /** Re-engage members with no chat activity for N days via random AI messages (+ email). */
+  /** After signup, keep sending random AI chats for traffic (members 2+ days old). */
   aiCompanionReengageEnabled: true,
+  /** Only target accounts at least this many days old (welcome wave owns day 0–1). */
+  aiCompanionReengageMinAccountDays: 2,
+  /** No member-sent chat in this many days → eligible for AI traffic msgs. */
   aiCompanionReengageInactiveDays: 2,
-  aiCompanionReengageCooldownHours: 48,
+  /** Hours between AI traffic batches per member. */
+  aiCompanionReengageCooldownHours: 24,
+  /** Max members processed per cron tick. */
   aiCompanionReengageMaxPerRun: 40,
-  aiCompanionReengageBatchSize: 1,
+  /** How many different random AIs message each member per tick. */
+  aiCompanionReengageBatchSize: 2,
 };
 
 let cache = { value: null, at: 0 };

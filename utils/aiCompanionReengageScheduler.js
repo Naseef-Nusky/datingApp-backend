@@ -11,31 +11,36 @@ export function setAiCompanionReengageIo(io) {
 }
 
 /**
- * Members with no chat traffic for N days (neither sent nor received),
- * excluding AI companions / staff, and respecting re-engage cooldown.
+ * Members signed up at least minAccountDays ago, who have not *sent* a chat
+ * message recently (AI inbound does not count as activity — keeps traffic going).
+ * Respects per-user re-engage cooldown.
  */
-async function findInactiveMembers({ inactiveDays, cooldownHours, limit }) {
+async function findTrafficMembers({
+  minAccountDays,
+  inactiveDays,
+  cooldownHours,
+  limit,
+}) {
+  const minAgeMs = Math.max(1, minAccountDays) * 24 * 60 * 60 * 1000;
+  const accountCutoff = new Date(Date.now() - minAgeMs);
+
   const inactiveSince = new Date();
   inactiveSince.setDate(inactiveSince.getDate() - Math.max(1, inactiveDays));
 
-  const cooldownSince = new Date();
-  cooldownSince.setHours(cooldownSince.getHours() - Math.max(1, cooldownHours));
-
-  const recentChatUserIds = await Message.findAll({
+  // Only member-sent messages count as "active" (not AI → member traffic)
+  const recentOutbound = await Message.findAll({
     where: {
       isDeleted: false,
       created_at: { [Op.gte]: inactiveSince },
     },
-    attributes: ['sender', 'receiver'],
+    attributes: ['sender'],
     raw: true,
-    limit: 20000,
+    limit: 30000,
   });
 
-  const activeSet = new Set();
-  for (const row of recentChatUserIds) {
-    if (row.sender) activeSet.add(String(row.sender));
-    if (row.receiver) activeSet.add(String(row.receiver));
-  }
+  const recentlyMessagedOut = new Set(
+    recentOutbound.map((r) => String(r.sender)).filter(Boolean)
+  );
 
   const candidates = await User.findAll({
     where: {
@@ -43,21 +48,20 @@ async function findInactiveMembers({ inactiveDays, cooldownHours, limit }) {
       isActive: true,
       isAiCompanion: { [Op.or]: [false, null] },
       registrationComplete: true,
+      createdAt: { [Op.lte]: accountCutoff },
     },
     include: [{ model: Profile, as: 'profile', required: true }],
     attributes: ['id', 'email', 'settings', 'emailPreferences', 'createdAt'],
     order: [['updatedAt', 'ASC']],
-    limit: Math.max(limit * 5, 100),
+    limit: Math.max(limit * 8, 120),
   });
 
   const picked = [];
   for (const user of candidates) {
     if (picked.length >= limit) break;
-    if (activeSet.has(String(user.id))) continue;
 
-    // Skip brand-new accounts (welcome wave still owns first traffic)
-    const ageMs = Date.now() - new Date(user.createdAt).getTime();
-    if (ageMs < inactiveDays * 24 * 60 * 60 * 1000) continue;
+    // Quiet members (no outbound chat in inactive window) — good traffic targets
+    if (recentlyMessagedOut.has(String(user.id))) continue;
 
     const aiSettings =
       user.settings?.aiCompanions && typeof user.settings.aiCompanions === 'object'
@@ -71,14 +75,12 @@ async function findInactiveMembers({ inactiveDays, cooldownHours, limit }) {
       }
     }
 
-    // Prefer members who allow new-message emails (still message if unset/true)
     const prefs = user.emailPreferences || {};
     if (prefs.newMessages === false) continue;
 
     picked.push(user);
   }
 
-  // Shuffle so the same users aren't always first
   return picked.sort(() => Math.random() - 0.5).slice(0, limit);
 }
 
@@ -98,23 +100,28 @@ export async function runAiCompanionReengageTick() {
     return { sent: 0, skipped: true };
   }
 
+  const minAccountDays = Math.max(1, Number(site.aiCompanionReengageMinAccountDays) || 2);
   const inactiveDays = Math.max(1, Number(site.aiCompanionReengageInactiveDays) || 2);
-  const cooldownHours = Math.max(6, Number(site.aiCompanionReengageCooldownHours) || 48);
+  const cooldownHours = Math.max(6, Number(site.aiCompanionReengageCooldownHours) || 24);
   const maxPerRun = Math.max(1, Number(site.aiCompanionReengageMaxPerRun) || 40);
 
-  const members = await findInactiveMembers({
+  const members = await findTrafficMembers({
+    minAccountDays,
     inactiveDays,
     cooldownHours,
     limit: maxPerRun,
   });
 
   let sent = 0;
+  let membersReached = 0;
   for (const member of members) {
     try {
       const out = await sendReengageMessageToMember(member.id, ioRef);
-      if (out?.message) {
+      const n = Array.isArray(out) ? out.filter((x) => x?.message).length : out?.message ? 1 : 0;
+      if (n > 0) {
         await markReengaged(member);
-        sent += 1;
+        sent += n;
+        membersReached += 1;
       }
     } catch (err) {
       console.error(`[AI reengage] member ${member.id}:`, err.message);
@@ -122,13 +129,15 @@ export async function runAiCompanionReengageTick() {
   }
 
   if (sent > 0) {
-    console.log(`✅ AI re-engage: sent ${sent} message(s) to inactive members`);
+    console.log(
+      `✅ AI traffic re-engage: ${sent} msg(s) to ${membersReached} member(s) (account ≥${minAccountDays}d)`
+    );
   }
-  return { sent, considered: members.length };
+  return { sent, membersReached, considered: members.length };
 }
 
 /**
- * Cron: every 3 hours — nudge inactive members with AI chat + email.
+ * Cron: every 3 hours — random AI chats to members 2+ days after signup (traffic).
  */
 export function startAiCompanionReengageScheduler() {
   const expr = process.env.AI_COMPANION_REENGAGE_CRON || '25 */3 * * *';

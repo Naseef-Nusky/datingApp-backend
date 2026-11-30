@@ -1877,19 +1877,33 @@ const isCrmCountableMessage = (message) => {
 
 const isCrmEligibleConversationUser = (user) => {
   if (!user || !CRM_DATING_USER_TYPES.includes(user.userType)) return false;
-  if (isDummyUserEmail(user.email)) return false;
-  if (user.registrationComplete === false) return false;
   const profile = user.profile;
   if (!profile || !String(profile.firstName || '').trim()) return false;
+  // AI companions are visible in CRM conversation watch
+  if (user.isAiCompanion) return true;
+  if (isDummyUserEmail(user.email)) return false;
+  if (user.registrationComplete === false) return false;
   return true;
 };
+
+const serializeCrmConversationUser = (u) =>
+  u
+    ? {
+        id: u.id,
+        email: u.email,
+        userType: u.userType,
+        isAiCompanion: !!u.isAiCompanion,
+        registrationComplete: u.registrationComplete,
+        profile: u.profile,
+      }
+    : null;
 
 // @route   GET /api/admin/conversations
 // @desc    List chats with real messages between completed dating profiles only
 // @access  Admin only
 router.get('/conversations', protect, admin, async (req, res) => {
   try {
-    const { type } = req.query; // optional: 'real', 'streamers', or omit for all
+    const { type, aiId } = req.query; // optional: 'real', 'streamers', 'ai', and optional ai companion id
 
     const candidateMessages = await Message.findAll({
       attributes: ['chatId', 'content', 'mediaUrl'],
@@ -1909,13 +1923,13 @@ router.get('/conversations', protect, admin, async (req, res) => {
         {
           model: User,
           as: 'user1Data',
-          attributes: ['id', 'email', 'userType', 'registrationComplete'],
+          attributes: ['id', 'email', 'userType', 'isAiCompanion', 'registrationComplete'],
           include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }],
         },
         {
           model: User,
           as: 'user2Data',
-          attributes: ['id', 'email', 'userType', 'registrationComplete'],
+          attributes: ['id', 'email', 'userType', 'isAiCompanion', 'registrationComplete'],
           include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }],
         },
       ],
@@ -1925,24 +1939,8 @@ router.get('/conversations', protect, admin, async (req, res) => {
       id: c.id,
       user1Id: c.user1Id,
       user2Id: c.user2Id,
-      user1: c.user1Data
-        ? {
-            id: c.user1Data.id,
-            email: c.user1Data.email,
-            userType: c.user1Data.userType,
-            registrationComplete: c.user1Data.registrationComplete,
-            profile: c.user1Data.profile,
-          }
-        : null,
-      user2: c.user2Data
-        ? {
-            id: c.user2Data.id,
-            email: c.user2Data.email,
-            userType: c.user2Data.userType,
-            registrationComplete: c.user2Data.registrationComplete,
-            profile: c.user2Data.profile,
-          }
-        : null,
+      user1: serializeCrmConversationUser(c.user1Data),
+      user2: serializeCrmConversationUser(c.user2Data),
       lastMessageAt: c.lastMessageAt,
       lastMessage: c.lastMessage,
       unreadCountUser1: c.unreadCountUser1,
@@ -1954,13 +1952,27 @@ router.get('/conversations', protect, admin, async (req, res) => {
     );
 
     if (type === 'real') {
-      list = list.filter((c) => c.user1?.userType === 'regular' && c.user2?.userType === 'regular');
+      list = list.filter(
+        (c) =>
+          c.user1?.userType === 'regular' &&
+          c.user2?.userType === 'regular' &&
+          !c.user1?.isAiCompanion &&
+          !c.user2?.isAiCompanion
+      );
     } else if (type === 'streamers') {
       list = list.filter(
         (c) =>
-          ['streamer', 'talent'].includes(c.user1?.userType) ||
-          ['streamer', 'talent'].includes(c.user2?.userType)
+          (!c.user1?.isAiCompanion &&
+            !c.user2?.isAiCompanion &&
+            (['streamer', 'talent'].includes(c.user1?.userType) ||
+              ['streamer', 'talent'].includes(c.user2?.userType)))
       );
+    } else if (type === 'ai') {
+      list = list.filter((c) => c.user1?.isAiCompanion || c.user2?.isAiCompanion);
+      if (aiId) {
+        const id = String(aiId);
+        list = list.filter((c) => String(c.user1Id) === id || String(c.user2Id) === id);
+      }
     }
 
     res.json({ conversations: list });
@@ -1978,16 +1990,16 @@ router.get('/conversations/:chatId/messages', protect, admin, async (req, res) =
     const { chatId } = req.params;
     const chat = await Chat.findByPk(chatId, {
       include: [
-        { model: User, as: 'user1Data', attributes: ['id', 'email', 'userType'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }] },
-        { model: User, as: 'user2Data', attributes: ['id', 'email', 'userType'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }] },
+        { model: User, as: 'user1Data', attributes: ['id', 'email', 'userType', 'isAiCompanion'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }] },
+        { model: User, as: 'user2Data', attributes: ['id', 'email', 'userType', 'isAiCompanion'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }] },
       ],
     });
     if (!chat) return res.status(404).json({ message: 'Conversation not found' });
     let messages = await Message.findAll({
       where: { chatId, isDeleted: false },
       include: [
-        { model: User, as: 'senderData', attributes: ['id', 'email', 'userType'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName'] }] },
-        { model: User, as: 'receiverData', attributes: ['id', 'email', 'userType'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName'] }] },
+        { model: User, as: 'senderData', attributes: ['id', 'email', 'userType', 'isAiCompanion'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName'] }] },
+        { model: User, as: 'receiverData', attributes: ['id', 'email', 'userType', 'isAiCompanion'], include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName'] }] },
       ],
       // Use raw DB column name because Message model uses created_at
       order: [['created_at', 'ASC']],

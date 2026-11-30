@@ -4,6 +4,8 @@ import { Op } from 'sequelize';
 import {
   User,
   Profile,
+  Chat,
+  Message,
   AiCompanionPersona,
   AiCallbackRequest,
   AiGiftEvent,
@@ -247,6 +249,71 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
     res.json(serializeCompanion(refreshed));
   } catch (e) {
     console.error('Update AI companion error:', e);
+    res.status(500).json({ message: 'Server error', error: e.message });
+  }
+});
+
+/**
+ * List chats for one AI companion (or all AI chats if no :id scope via /conversations).
+ * GET /api/admin/ai-companions/:id/chats
+ */
+router.get('/:id/chats', ...requireFullAdmin, async (req, res) => {
+  try {
+    const companion = await User.findByPk(req.params.id, {
+      attributes: ['id', 'email', 'isAiCompanion'],
+      include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'photos'] }],
+    });
+    if (!companion?.isAiCompanion) {
+      return res.status(404).json({ message: 'AI companion not found' });
+    }
+
+    const chats = await Chat.findAll({
+      where: {
+        [Op.or]: [{ user1Id: companion.id }, { user2Id: companion.id }],
+        lastMessageAt: { [Op.ne]: null },
+      },
+      include: [
+        {
+          model: User,
+          as: 'user1Data',
+          attributes: ['id', 'email', 'userType', 'isAiCompanion'],
+          include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }],
+        },
+        {
+          model: User,
+          as: 'user2Data',
+          attributes: ['id', 'email', 'userType', 'isAiCompanion'],
+          include: [{ model: Profile, as: 'profile', attributes: ['firstName', 'lastName', 'photos'] }],
+        },
+      ],
+      order: [['lastMessageAt', 'DESC']],
+      limit: 200,
+    });
+
+    const conversations = chats
+      .map((c) => {
+        const member =
+          String(c.user1Id) === String(companion.id) ? c.user2Data : c.user1Data;
+        if (!member || member.isAiCompanion) return null;
+        return {
+          id: c.id,
+          companionId: companion.id,
+          companionName: companion.profile?.firstName || 'AI',
+          member: {
+            id: member.id,
+            email: member.email,
+            userType: member.userType,
+            profile: member.profile,
+          },
+          lastMessage: c.lastMessage,
+          lastMessageAt: c.lastMessageAt,
+        };
+      })
+      .filter(Boolean);
+
+    res.json({ companionId: companion.id, conversations });
+  } catch (e) {
+    console.error('AI companion chats error:', e);
     res.status(500).json({ message: 'Server error', error: e.message });
   }
 });
