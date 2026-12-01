@@ -100,7 +100,8 @@ router.post('/convert/:userId', ...requireFullAdmin, async (req, res) => {
     });
 
     const profileUpdates = {};
-    if (!user.profile.location?.city) profileUpdates.location = details.location;
+    // AI companions always use USA-based locations
+    profileUpdates.location = details.location;
     if (!user.profile.lifestyle || !Object.keys(user.profile.lifestyle || {}).length) {
       profileUpdates.lifestyle = details.lifestyle;
     }
