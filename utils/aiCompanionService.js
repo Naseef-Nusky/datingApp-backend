@@ -610,8 +610,9 @@ export async function handleMemberMessageToAiCompanion({
   });
   if (!member) return null;
 
-  // Natural typing delay (feels more like a real chat)
-  const typingMs = 400 + Math.floor(Math.random() * 800);
+  // Reply delay scales with member message length (short → faster, long → slower)
+  const msgLen = String(memberMessage || '').trim().length;
+  const typingMs = Math.min(14000, Math.max(3000, 2500 + msgLen * 75)) + Math.floor(Math.random() * 1500);
   await new Promise((r) => setTimeout(r, typingMs));
 
   if (STOP_GIFT_PATTERNS.test(memberMessage || '')) {
