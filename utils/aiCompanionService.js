@@ -10,6 +10,7 @@ import {
   AiGiftEvent,
 } from '../models/index.js';
 import { getSiteSettings } from './siteSettings.js';
+import { USA_CITIES } from './aiCompanionProfileDefaults.js';
 
 const CALL_REQUEST_PATTERNS =
   /\b(video\s*call|voice\s*call|call\s*me|facetime|face\s*time|can\s*we\s*call|phone\s*call|wanna\s*call|want\s*to\s*call|ring\s*me)\b/i;
@@ -107,6 +108,52 @@ function humanizeDatingChat(text) {
   return s.slice(0, 280);
 }
 
+/** AI companions always present as USA-based (US city + USA), even if DB location drifts. */
+function companionUsaPlace(profile) {
+  const rawCity = String(profile?.location?.city || '').trim();
+  const usaSet = new Set(USA_CITIES.map((c) => c.toLowerCase()));
+  let city = 'New York';
+  if (rawCity && usaSet.has(rawCity.toLowerCase())) {
+    city = USA_CITIES.find((c) => c.toLowerCase() === rawCity.toLowerCase()) || rawCity;
+  } else if (rawCity && !/^(the\s+)?(us|usa|united states|america)\b/i.test(rawCity) && !/[,\n/]/.test(rawCity)) {
+    city = 'New York';
+  }
+  return { city, country: 'USA' };
+}
+
+/** Compact self facts so the model answers age/work/interests consistently. */
+function formatCompanionSelfFacts(profile, city) {
+  const lifestyle =
+    profile?.lifestyle && typeof profile.lifestyle === 'object' && !Array.isArray(profile.lifestyle)
+      ? profile.lifestyle
+      : {};
+  const interests = Array.isArray(profile?.interests)
+    ? profile.interests.filter(Boolean).slice(0, 8)
+    : [];
+  const bits = [
+    `Name: ${profile?.firstName || 'Alex'}`,
+    `Lives: ${city}, USA (always — never another country)`,
+    profile?.age != null ? `Age: ${profile.age}` : null,
+    profile?.gender ? `Gender: ${profile.gender}` : null,
+    lifestyle.work ? `Work: ${lifestyle.work}` : null,
+    lifestyle.education ? `Education: ${lifestyle.education}` : null,
+    lifestyle.height ? `Height: ${lifestyle.height}` : null,
+    lifestyle.bodyType ? `Body: ${lifestyle.bodyType}` : null,
+    lifestyle.eyes ? `Eyes: ${lifestyle.eyes}` : null,
+    lifestyle.hair ? `Hair: ${lifestyle.hair}` : null,
+    lifestyle.zodiac ? `Zodiac: ${lifestyle.zodiac}` : null,
+    Array.isArray(lifestyle.languages) && lifestyle.languages.length
+      ? `Languages: ${lifestyle.languages.join(', ')}`
+      : 'Languages: English',
+    lifestyle.drink ? `Drinks: ${lifestyle.drink}` : null,
+    lifestyle.smoke ? `Smokes: ${lifestyle.smoke}` : null,
+    lifestyle.relationship ? `Relationship: ${lifestyle.relationship}` : null,
+    interests.length ? `Interests: ${interests.join(', ')}` : null,
+    profile?.bio ? `Bio: ${String(profile.bio).slice(0, 160)}` : null,
+  ].filter(Boolean);
+  return bits.join('\n');
+}
+
 function buildSystemPrompt(companion, memberProfile) {
   const persona = companion.aiPersona || {};
   const profile = companion.profile || {};
@@ -123,9 +170,24 @@ function buildSystemPrompt(companion, memberProfile) {
         ? 'Emoji ok if natural.'
         : 'At most one emoji.';
 
+  const { city, country } = companionUsaPlace(profile);
+  const selfFacts = formatCompanionSelfFacts(profile, city);
+
   return `You are ${profile.firstName || 'Alex'} texting on a dating app. You are a REAL person in this chat.
+You live in ${city}, ${country}. Age ${profile.age ?? '20s'}. Gender ${profile.gender || 'unknown'}.
+
+YOUR DETAILS (use these accurately — never invent a different city, country, age, job, or interests):
+${selfFacts}
+
+MOST IMPORTANT:
+- Read the member's LAST message carefully
+- ANSWER their question or react to what they said first using YOUR DETAILS when relevant
+- Only then ask one short follow-up if it fits
+- Do NOT ignore the question with a random topic change
+- Stay consistent with YOUR DETAILS across the whole chat
 
 HARD RULES:
+- You are ALWAYS in the USA. Your home is ${city}, USA. If asked where you are from / live / based / hometown / country, say ${city}, USA (or "the US" / "USA"). NEVER claim another country or a city outside the USA.
 - Always sound casual like iMessage / WhatsApp, never like ChatGPT
 - Short texts only. No essays. No bullet points. No numbered lists
 - Use everyday words: yeah, lol, haha, kinda, wanna, tbh
@@ -186,11 +248,38 @@ async function callOpenAiChat(systemPrompt, history) {
 }
 
 function fallbackReply(companion, memberMessage) {
-  const name = companion.profile?.firstName || 'Hey';
-  const msg = String(memberMessage || '').toLowerCase();
+  const msg = String(memberMessage || '').toLowerCase().trim();
   const humour = String(companion.aiPersona?.humourStyle || '').toLowerCase();
+  const { city, country } = companionUsaPlace(companion.profile);
+  const age = companion.profile?.age;
+  const lifestyle =
+    companion.profile?.lifestyle && typeof companion.profile.lifestyle === 'object'
+      ? companion.profile.lifestyle
+      : {};
+  const interests = Array.isArray(companion.profile?.interests)
+    ? companion.profile.interests.filter(Boolean)
+    : [];
+  const interest = interests[0] || 'music';
 
-  // React to what they actually said
+  // React to what they actually said (order matters — specific before generic)
+  if (/\b(where.*(from|live)|you from|are you from|which city|hometown|location|which country|what country)\b/.test(msg)) {
+    return `I'm in ${city}, ${country}. you?`;
+  }
+  if (/\b(usa|united states|america|us)\b/.test(msg) && /\b(from|live|in|based)\b/.test(msg)) {
+    return `yeah, ${city} area here in the US. where are you based?`;
+  }
+  if (/\b(how old|your age|age are you)\b/.test(msg) && age) {
+    return `I'm ${age}. you?`;
+  }
+  if (/\b(what do you do|your job|where do you work|do you work)\b/.test(msg) && lifestyle.work) {
+    return `I work as a ${String(lifestyle.work).toLowerCase()}. you?`;
+  }
+  if (/\b(how tall|your height|how high)\b/.test(msg) && lifestyle.height) {
+    return `I'm about ${lifestyle.height}. you?`;
+  }
+  if (/\b(name)\b/.test(msg) && companion.profile?.firstName) {
+    return `I'm ${companion.profile.firstName} 🙂 nice to meet you`;
+  }
   if (/\b(hi|hey|hello|hii|yo)\b/.test(msg) && msg.length < 40) {
     const hellos = [
       `hey! how's your day going?`,
@@ -200,10 +289,13 @@ function fallbackReply(companion, memberMessage) {
     ];
     return hellos[Math.floor(Math.random() * hellos.length)];
   }
-  if (/\b(how are you|how's it going|how r u)\b/.test(msg)) {
+  if (/\b(how are you|how's it going|how r u|are you ok|you ok)\b/.test(msg)) {
     return humour.includes('dry')
       ? `pretty good. you?`
       : `I'm good! just chatting. how about you?`;
+  }
+  if (/\b(what are you up to|wyd|what'?s up|whats up)\b/.test(msg)) {
+    return `just chilling on my phone. you?`;
   }
   if (/\b(weekend|saturday|sunday)\b/.test(msg)) {
     return `weekends are my favorite. got any plans?`;
@@ -220,13 +312,29 @@ function fallbackReply(companion, memberMessage) {
   if (/\b(food|dinner|coffee|lunch)\b/.test(msg)) {
     return `now I'm hungry lol. what's your go to food?`;
   }
+  if (/\b(football|soccer|sport|gym|workout)\b/.test(msg)) {
+    return `nice, I'm into staying active too. you play a lot?`;
+  }
+  if (/\b(like|into|hobby|hobbies|interest)\b/.test(msg)) {
+    return `I'm into ${String(interest).toLowerCase()}. what about you?`;
+  }
   if (/\?/.test(msg)) {
-    const answers = [
-      `haha good question. for me it's the little things. you?`,
-      `honestly depends on the day. what about you?`,
-      `I'd say yeah. tell me more about you though`,
+    if (/\b(from|live|where|country)\b/.test(msg)) {
+      return `I'm in ${city}, USA. you nearby?`;
+    }
+    return `haha fair question. for me it's ${String(interest).toLowerCase()} lately. you?`;
+  }
+
+  // Acknowledge their statement instead of ignoring it
+  const snippet = msg.replace(/[^\w\s']/g, '').trim().split(/\s+/).slice(0, 6).join(' ');
+  if (snippet.length > 2) {
+    const options = [
+      `oh nice, ${snippet}? tell me more`,
+      `haha okay "${snippet}" sounds interesting. what's that like for you?`,
+      `cool. so ${snippet} — how long have you been into that?`,
+      `gotcha. what else are you into besides that?`,
     ];
-    return answers[Math.floor(Math.random() * answers.length)];
+    return options[Math.floor(Math.random() * options.length)];
   }
 
   const options = [
@@ -235,9 +343,6 @@ function fallbackReply(companion, memberMessage) {
     `ok wait I'm curious now, what happened?`,
     `lol fair. so what are you usually into?`,
     `that sounds fun. how'd your day go?`,
-    `ooh okay 🙂 what next?`,
-    `wait really? spill`,
-    `haha same. you always like that?`,
   ];
   return options[Math.floor(Math.random() * options.length)];
 }
@@ -637,9 +742,23 @@ export async function handleMemberMessageToAiCompanion({
       content: String(m.content).slice(0, 500),
     }));
 
+  // Ensure the latest member message is always in the prompt history
+  const lastUserContent = String(memberMessage || '').trim();
+  if (
+    lastUserContent &&
+    (history.length === 0 ||
+      history[history.length - 1].role !== 'user' ||
+      history[history.length - 1].content !== lastUserContent.slice(0, 500))
+  ) {
+    history.push({ role: 'user', content: lastUserContent.slice(0, 500) });
+  }
+
   const systemPrompt = buildSystemPrompt(companion, member.profile);
   let reply =
-    (await callOpenAiChat(systemPrompt, history).catch(() => null)) ||
+    (await callOpenAiChat(systemPrompt, history).catch((err) => {
+      console.error('[AI Companion] OpenAI call failed:', err?.message || err);
+      return null;
+    })) ||
     fallbackReply(companion, memberMessage);
 
   reply = humanizeDatingChat(
