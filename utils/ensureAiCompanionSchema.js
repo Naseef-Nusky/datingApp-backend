@@ -17,6 +17,7 @@ export async function ensureAiCompanionSchema() {
       gift_preferences_notes TEXT,
       gift_suggest_min_hours INTEGER DEFAULT 72,
       gift_suggest_min_active_days INTEGER DEFAULT 2,
+      gift_suggest_min_messages INTEGER DEFAULT 20,
       is_active BOOLEAN DEFAULT true,
       welcome_enabled BOOLEAN DEFAULT true,
       system_prompt_extra TEXT,
@@ -47,6 +48,7 @@ export async function ensureAiCompanionSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`,
+    `ALTER TABLE ai_companion_personas ADD COLUMN IF NOT EXISTS gift_suggest_min_messages INTEGER DEFAULT 20`,
     `CREATE INDEX IF NOT EXISTS ai_companions_user_active_idx ON users (is_ai_companion) WHERE is_ai_companion = true`,
     `CREATE INDEX IF NOT EXISTS ai_callback_status_idx ON ai_callback_requests (status)`,
   ];

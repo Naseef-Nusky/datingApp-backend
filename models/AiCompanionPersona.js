@@ -62,17 +62,22 @@ const AiCompanionPersona = sequelize.define(
       allowNull: true,
       field: 'gift_preferences_notes',
     },
-    /** Hours before first proactive gift suggestion (default 72) */
+    /** Legacy time gates (unused — gift suggestions use message count) */
     giftSuggestMinHours: {
       type: DataTypes.INTEGER,
-      defaultValue: 72,
+      defaultValue: 6,
       field: 'gift_suggest_min_hours',
     },
-    /** Require chat activity on at least this many distinct calendar days */
     giftSuggestMinActiveDays: {
       type: DataTypes.INTEGER,
-      defaultValue: 2,
+      defaultValue: 1,
       field: 'gift_suggest_min_active_days',
+    },
+    /** Min mutual chat messages before first proactive gift suggestion */
+    giftSuggestMinMessages: {
+      type: DataTypes.INTEGER,
+      defaultValue: 20,
+      field: 'gift_suggest_min_messages',
     },
     isActive: {
       type: DataTypes.BOOLEAN,

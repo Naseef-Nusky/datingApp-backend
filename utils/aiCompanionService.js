@@ -426,8 +426,9 @@ export async function createCompanionOutboundMessage({
   return { message, chat };
 }
 
-async function countDistinctActiveDays(memberId, companionId) {
-  const rows = await Message.findAll({
+/** Total messages exchanged between member and companion (both sides). */
+async function countMutualMessages(memberId, companionId) {
+  return Message.count({
     where: {
       isDeleted: false,
       [Op.or]: [
@@ -435,29 +436,7 @@ async function countDistinctActiveDays(memberId, companionId) {
         { sender: companionId, receiver: memberId },
       ],
     },
-    attributes: ['created_at'],
-    order: [['created_at', 'ASC']],
-    limit: 500,
   });
-  const days = new Set(
-    rows.map((r) => new Date(r.createdAt || r.get?.('created_at') || r.created_at).toISOString().slice(0, 10))
-  );
-  return days.size;
-}
-
-async function getFirstMutualChatAt(memberId, companionId) {
-  const first = await Message.findOne({
-    where: {
-      isDeleted: false,
-      [Op.or]: [
-        { sender: memberId, receiver: companionId },
-        { sender: companionId, receiver: memberId },
-      ],
-    },
-    order: [['created_at', 'ASC']],
-    attributes: ['created_at'],
-  });
-  return first?.createdAt || first?.get?.('created_at') || null;
 }
 
 export async function memberStoppedGiftSuggestions(memberId) {
@@ -510,15 +489,9 @@ export async function maybeSuggestGift({ companion, memberId, chatId, io }) {
   if (!persona?.isActive) return null;
   if (await memberStoppedGiftSuggestions(memberId)) return null;
 
-  const minHours = persona.giftSuggestMinHours ?? 72;
-  const minDays = persona.giftSuggestMinActiveDays ?? 2;
-  const firstAt = await getFirstMutualChatAt(memberId, companion.id);
-  if (!firstAt) return null;
-  const hours = (Date.now() - new Date(firstAt).getTime()) / 3600000;
-  if (hours < minHours) return null;
-
-  const activeDays = await countDistinctActiveDays(memberId, companion.id);
-  if (activeDays < minDays) return null;
+  const minMessages = Math.max(1, parseInt(persona.giftSuggestMinMessages, 10) || 20);
+  const messageCount = await countMutualMessages(memberId, companion.id);
+  if (messageCount < minMessages) return null;
 
   const recentSuggest = await AiGiftEvent.findOne({
     where: {

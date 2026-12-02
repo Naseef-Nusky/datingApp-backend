@@ -136,8 +136,9 @@ router.post('/convert/:userId', ...requireFullAdmin, async (req, res) => {
         conversationHabits: 'Stay consistent; remember member details; ask follow-ups.',
         favouriteGiftIds: [],
         giftPreferencesNotes: '',
-        giftSuggestMinHours: 72,
-        giftSuggestMinActiveDays: 2,
+        giftSuggestMinHours: 6,
+        giftSuggestMinActiveDays: 1,
+        giftSuggestMinMessages: 20,
         welcomeEnabled: Boolean(welcomeEnabled),
         isActive: true,
       });
@@ -196,8 +197,9 @@ router.post(
         conversationHabits = '',
         favouriteGiftIds = [],
         giftPreferencesNotes = '',
-        giftSuggestMinHours = 72,
-        giftSuggestMinActiveDays = 2,
+        giftSuggestMinHours = 6,
+        giftSuggestMinActiveDays = 1,
+        giftSuggestMinMessages = 20,
         displayLabel = '',
         systemPromptExtra = '',
         welcomeEnabled = true,
@@ -250,8 +252,9 @@ router.post(
         conversationHabits,
         favouriteGiftIds: Array.isArray(favouriteGiftIds) ? favouriteGiftIds : [],
         giftPreferencesNotes,
-        giftSuggestMinHours: parseInt(giftSuggestMinHours, 10) || 72,
-        giftSuggestMinActiveDays: parseInt(giftSuggestMinActiveDays, 10) || 2,
+        giftSuggestMinHours: parseInt(giftSuggestMinHours, 10) || 6,
+        giftSuggestMinActiveDays: parseInt(giftSuggestMinActiveDays, 10) || 1,
+        giftSuggestMinMessages: Math.max(1, parseInt(giftSuggestMinMessages, 10) || 20),
         welcomeEnabled: Boolean(welcomeEnabled),
         isActive: Boolean(isActive),
         systemPromptExtra,
@@ -296,6 +299,7 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       giftPreferencesNotes,
       giftSuggestMinHours,
       giftSuggestMinActiveDays,
+      giftSuggestMinMessages,
       displayLabel,
       systemPromptExtra,
       welcomeEnabled,
@@ -354,6 +358,9 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       if (giftSuggestMinHours != null) a.giftSuggestMinHours = parseInt(giftSuggestMinHours, 10);
       if (giftSuggestMinActiveDays != null) {
         a.giftSuggestMinActiveDays = parseInt(giftSuggestMinActiveDays, 10);
+      }
+      if (giftSuggestMinMessages != null) {
+        a.giftSuggestMinMessages = Math.max(1, parseInt(giftSuggestMinMessages, 10) || 20);
       }
       if (displayLabel != null) a.displayLabel = displayLabel;
       if (systemPromptExtra != null) a.systemPromptExtra = systemPromptExtra;
