@@ -6,7 +6,6 @@ import {
   Chat,
   GiftCatalog,
   AiCompanionPersona,
-  AiCallbackRequest,
   AiGiftEvent,
 } from '../models/index.js';
 import { getSiteSettings } from './siteSettings.js';
@@ -17,9 +16,6 @@ const CALL_REQUEST_PATTERNS =
 
 const STOP_GIFT_PATTERNS =
   /\b(stop\s*(sending\s*)?(gift|present)s?|no\s*more\s*gifts?|don'?t\s*(want\s*)?gift\s*suggestions?)\b/i;
-
-const ACCEPT_CALLBACK_PATTERNS =
-  /\b(yes|yeah|yep|sure|ok|okay|please\s*do|go\s*ahead|arrange\s*it|i'?d\s*like\s*that)\b/i;
 
 function getMemberAiSettings(user) {
   const settings = user?.settings && typeof user.settings === 'object' ? user.settings : {};
@@ -489,7 +485,7 @@ export async function maybeSuggestGift({ companion, memberId, chatId, io }) {
   if (!persona?.isActive) return null;
   if (await memberStoppedGiftSuggestions(memberId)) return null;
 
-  const minMessages = Math.max(1, parseInt(persona.giftSuggestMinMessages, 10) || 20);
+  const minMessages = Math.max(1, parseInt(persona.giftSuggestMinMessages, 10) || 50);
   const messageCount = await countMutualMessages(memberId, companion.id);
   if (messageCount < minMessages) return null;
 
@@ -548,88 +544,39 @@ async function handleCallIntent({ companion, member, memberMessage, chatId, io, 
   const aiCompanions = { ...(settings.aiCompanions || {}) };
   const map = { ...(aiCompanions.callAskCountByCompanion || {}) };
   map[companionId] = callAskCount;
+  // Clear any old site-team callback offer so "yes" replies don't create staff tickets
+  delete aiCompanions.pendingCallbackOffer;
   aiCompanions.callAskCountByCompanion = map;
   settings.aiCompanions = aiCompanions;
   member.settings = settings;
   member.changed('settings', true);
   await member.save();
 
-  const callType = /\bvideo\b/i.test(memberMessage) ? 'video' : /\bvoice|phone\b/i.test(memberMessage) ? 'voice' : 'either';
-
-  if (callAskCount <= 1) {
-    const reply =
-      `haha I wish I could hop on a call. I'm better over text though. ` +
-      `if you want, I can ask the site team to call you instead?`;
-    return createCompanionOutboundMessage({
-      companionId,
-      memberId,
-      content: reply,
-      io,
-    });
-  }
-
-  // Repeat request: offer callback
-  if (callAskCount === 2) {
-    const reply =
-      `ok I can put you down for a callback from the team if you want. ` +
-      `just reply yes and I'll request a ${callType === 'either' ? 'voice or video' : callType} chat`;
-    aiCompanions.pendingCallbackOffer = {
-      companionId,
-      callType,
-      at: new Date().toISOString(),
-    };
-    settings.aiCompanions = aiCompanions;
-    member.settings = settings;
-    member.changed('settings', true);
-    await member.save();
-    return createCompanionOutboundMessage({ companionId, memberId, content: reply, io });
-  }
-
-  // Later asks: if they already have open request, acknowledge
-  const open = await AiCallbackRequest.findOne({
-    where: { memberId, status: 'open' },
-  });
-  if (open) {
-    return createCompanionOutboundMessage({
-      companionId,
-      memberId,
-      content: `already got your callback request in! they usually look at those once a week. we can keep chatting here in the meantime 😊`,
-      io,
-    });
-  }
+  const replies =
+    callAskCount <= 1
+      ? [
+          `I'd rather get to know you first 🙂 let's keep chatting for a bit`,
+          `I'm more of a text first person. prefer to get to know you before any calls`,
+        ]
+      : [
+          `still wanna get to know you more first. tell me something about you?`,
+          `haha same answer — I prefer to get to know you first over text`,
+          `calls can wait. I'd rather chat and get to know you first`,
+        ];
+  const reply = replies[Math.floor(Math.random() * replies.length)];
 
   return createCompanionOutboundMessage({
     companionId,
     memberId,
-    content: `want me to open a callback request? reply yes and I'll pass it to the team`,
+    content: reply,
     io,
   });
 }
 
+/** Legacy: site-team callback flow disabled — clear stale offers only. */
 async function maybeAcceptCallback({ companion, member, memberMessage, io, historyText }) {
   const pending = getMemberAiSettings(member).pendingCallbackOffer;
   if (!pending || pending.companionId !== companion.id) return null;
-  if (!ACCEPT_CALLBACK_PATTERNS.test(memberMessage || '')) return null;
-
-  const existing = await AiCallbackRequest.findOne({
-    where: { memberId: member.id, status: 'open' },
-  });
-  if (existing) {
-    return createCompanionOutboundMessage({
-      companionId: companion.id,
-      memberId: member.id,
-      content: `you're already on the callback list! they check those weekly, hang tight`,
-      io,
-    });
-  }
-
-  await AiCallbackRequest.create({
-    memberId: member.id,
-    companionId: companion.id,
-    preferredCallType: pending.callType || 'either',
-    status: 'open',
-    chatContext: (historyText || '').slice(-2000),
-  });
 
   const settings = { ...(member.settings || {}) };
   const aiCompanions = { ...(settings.aiCompanions || {}) };
@@ -638,13 +585,7 @@ async function maybeAcceptCallback({ companion, member, memberMessage, io, histo
   member.settings = settings;
   member.changed('settings', true);
   await member.save();
-
-  return createCompanionOutboundMessage({
-    companionId: companion.id,
-    memberId: member.id,
-    content: `done, I put in a callback request for you. someone from the team might follow up after they review. till then I'm here if you wanna keep chatting`,
-    io,
-  });
+  return null;
 }
 
 /**

@@ -391,7 +391,7 @@ io.on('connection', (socket) => {
         });
         socket.emit('call-request-error', {
           message:
-            'This is an AI companion. Live calls aren’t available — check your chat for their reply about a site-team callback.',
+            'This profile prefers to chat first. Check your messages — they replied there.',
           code: 'AI_COMPANION_NO_CALL',
         });
         return;

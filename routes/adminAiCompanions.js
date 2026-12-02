@@ -138,7 +138,7 @@ router.post('/convert/:userId', ...requireFullAdmin, async (req, res) => {
         giftPreferencesNotes: '',
         giftSuggestMinHours: 6,
         giftSuggestMinActiveDays: 1,
-        giftSuggestMinMessages: 20,
+        giftSuggestMinMessages: 50,
         welcomeEnabled: Boolean(welcomeEnabled),
         isActive: true,
       });
@@ -199,7 +199,7 @@ router.post(
         giftPreferencesNotes = '',
         giftSuggestMinHours = 6,
         giftSuggestMinActiveDays = 1,
-        giftSuggestMinMessages = 20,
+        giftSuggestMinMessages = 50,
         displayLabel = '',
         systemPromptExtra = '',
         welcomeEnabled = true,
@@ -254,7 +254,7 @@ router.post(
         giftPreferencesNotes,
         giftSuggestMinHours: parseInt(giftSuggestMinHours, 10) || 6,
         giftSuggestMinActiveDays: parseInt(giftSuggestMinActiveDays, 10) || 1,
-        giftSuggestMinMessages: Math.max(1, parseInt(giftSuggestMinMessages, 10) || 20),
+        giftSuggestMinMessages: Math.max(1, parseInt(giftSuggestMinMessages, 10) || 50),
         welcomeEnabled: Boolean(welcomeEnabled),
         isActive: Boolean(isActive),
         systemPromptExtra,
@@ -360,7 +360,7 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
         a.giftSuggestMinActiveDays = parseInt(giftSuggestMinActiveDays, 10);
       }
       if (giftSuggestMinMessages != null) {
-        a.giftSuggestMinMessages = Math.max(1, parseInt(giftSuggestMinMessages, 10) || 20);
+        a.giftSuggestMinMessages = Math.max(1, parseInt(giftSuggestMinMessages, 10) || 50);
       }
       if (displayLabel != null) a.displayLabel = displayLabel;
       if (systemPromptExtra != null) a.systemPromptExtra = systemPromptExtra;

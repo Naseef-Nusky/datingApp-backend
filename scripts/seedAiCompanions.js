@@ -88,7 +88,7 @@ async function createCompanion({ firstName, age, gender, humour, length, emoji, 
     giftPreferencesNotes: age >= 30 ? 'Open to premium gifts' : 'Prefers light virtual gifts',
     giftSuggestMinHours: 6,
     giftSuggestMinActiveDays: 1,
-    giftSuggestMinMessages: 20,
+    giftSuggestMinMessages: 50,
     isActive: true,
     welcomeEnabled: true,
   });

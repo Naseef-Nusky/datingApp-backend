@@ -76,7 +76,7 @@ const AiCompanionPersona = sequelize.define(
     /** Min mutual chat messages before first proactive gift suggestion */
     giftSuggestMinMessages: {
       type: DataTypes.INTEGER,
-      defaultValue: 20,
+      defaultValue: 50,
       field: 'gift_suggest_min_messages',
     },
     isActive: {
