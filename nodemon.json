@@ -1,0 +1,12 @@
+{
+  "watch": ["."],
+  "ext": "js,mjs,cjs,json",
+  "ignore": [
+    "node_modules/**",
+    "uploads/**",
+    "logs/**",
+    ".env",
+    ".env.*",
+    "config/mobileDbMode.json"
+  ]
+}

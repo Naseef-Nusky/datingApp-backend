@@ -61,19 +61,26 @@ function start(name, extraEnv = {}) {
   return child;
 }
 
+let restartTimer = null;
+
 function restartMobile() {
   if (shuttingDown) return;
-  const mobile = children.mobile;
-  if (mobile && !mobile.killed) {
-    console.log('[MOBILE] MOBILE_DB_MODE changed — restarting mobile API…');
-    try {
-      mobile.kill('SIGTERM');
-    } catch {
-      /* exit handler restarts */
+  // Wait so the CRM HTTP response can finish before we kill the worker.
+  if (restartTimer) clearTimeout(restartTimer);
+  restartTimer = setTimeout(() => {
+    if (shuttingDown) return;
+    const mobile = children.mobile;
+    if (mobile && !mobile.killed) {
+      console.log('[MOBILE] MOBILE_DB_MODE changed — restarting mobile API…');
+      try {
+        mobile.kill('SIGTERM');
+      } catch {
+        /* exit handler restarts */
+      }
+    } else {
+      start('MOBILE', { MOBILE_DB_ENV: '1' });
     }
-  } else {
-    start('MOBILE', { MOBILE_DB_ENV: '1' });
-  }
+  }, 1500);
 }
 
 function watchModeFile() {
@@ -99,7 +106,7 @@ function watchModeFile() {
 
   try {
     fs.mkdirSync(path.dirname(MODE_PATH), { recursive: true });
-    fs.watch(path.dirname(MODE_PATH), () => setTimeout(check, 200));
+    fs.watch(path.dirname(MODE_PATH), () => setTimeout(check, 300));
   } catch {
     /* ignore */
   }

@@ -2872,8 +2872,8 @@ router.put(
         settings,
         message:
           mode === 'common'
-            ? 'Mobile will use the common website DB. The mobile API restarts automatically within a few seconds.'
-            : 'Mobile will use the separate MOBILE_DB_*. The mobile API restarts automatically within a few seconds.',
+            ? 'Mobile app will use the common DB.'
+            : 'Mobile app will use the mobile DB.',
       });
     } catch (error) {
       console.error('Error updating mobile DB settings:', error);

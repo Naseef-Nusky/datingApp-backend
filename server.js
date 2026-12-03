@@ -1052,7 +1052,8 @@ const startServer = async () => {
               console.log(
                 `[MOBILE] DB mode changed → ${nextMode}. Exiting so process restarts on the correct database…`
               );
-              process.exit(0);
+              // Delay so in-flight CRM responses can finish.
+              setTimeout(() => process.exit(0), 1500);
             });
           })
           .catch((err) => {
