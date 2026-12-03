@@ -16,7 +16,7 @@ export async function ensureAiCompanionSchema() {
       favourite_gift_ids JSONB DEFAULT '[]'::jsonb,
       gift_preferences_notes TEXT,
       gift_suggest_min_hours INTEGER DEFAULT 72,
-      gift_suggest_min_active_days INTEGER DEFAULT 2,
+      gift_suggest_min_active_days INTEGER DEFAULT 3,
       gift_suggest_min_messages INTEGER DEFAULT 50,
       is_active BOOLEAN DEFAULT true,
       welcome_enabled BOOLEAN DEFAULT true,
@@ -51,6 +51,11 @@ export async function ensureAiCompanionSchema() {
     `ALTER TABLE ai_companion_personas ADD COLUMN IF NOT EXISTS gift_suggest_min_messages INTEGER DEFAULT 50`,
     `ALTER TABLE ai_companion_personas ALTER COLUMN gift_suggest_min_messages SET DEFAULT 50`,
     `UPDATE ai_companion_personas SET gift_suggest_min_messages = 50 WHERE gift_suggest_min_messages IS NULL OR gift_suggest_min_messages = 20`,
+    // Gift ask/suggest timing: 3 days (72h cooldown + 3 active chat days)
+    `ALTER TABLE ai_companion_personas ALTER COLUMN gift_suggest_min_hours SET DEFAULT 72`,
+    `ALTER TABLE ai_companion_personas ALTER COLUMN gift_suggest_min_active_days SET DEFAULT 3`,
+    `UPDATE ai_companion_personas SET gift_suggest_min_hours = 72 WHERE gift_suggest_min_hours IS NULL OR gift_suggest_min_hours IN (6, 24, 48)`,
+    `UPDATE ai_companion_personas SET gift_suggest_min_active_days = 3 WHERE gift_suggest_min_active_days IS NULL OR gift_suggest_min_active_days IN (1, 2)`,
     `CREATE INDEX IF NOT EXISTS ai_companions_user_active_idx ON users (is_ai_companion) WHERE is_ai_companion = true`,
     `CREATE INDEX IF NOT EXISTS ai_callback_status_idx ON ai_callback_requests (status)`,
   ];

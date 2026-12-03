@@ -244,8 +244,21 @@ app.get('/', (req, res) => {
   res.json({ message: 'Dating App API is running!' });
 });
 
-app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+app.get('/api/health', async (req, res) => {
+  const isMobile = process.env.MOBILE_DB_ENV === '1';
+  let mobileDbMode = process.env.MOBILE_DB_MODE || 'separate';
+  try {
+    const { readMobileDbMode } = await import('./utils/mobileDbEnv.js');
+    mobileDbMode = readMobileDbMode();
+  } catch {
+    /* keep env fallback */
+  }
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    role: isMobile ? 'mobile' : 'website',
+    mobileDbMode,
+  });
 });
 
 app.use(enforceApiMaintenanceMode);

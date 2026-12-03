@@ -435,6 +435,24 @@ async function countMutualMessages(memberId, companionId) {
   });
 }
 
+/** Days since first mutual message (chat “active” age). */
+async function mutualChatActiveDays(memberId, companionId) {
+  const first = await Message.findOne({
+    where: {
+      isDeleted: false,
+      [Op.or]: [
+        { sender: memberId, receiver: companionId },
+        { sender: companionId, receiver: memberId },
+      ],
+    },
+    order: [['createdAt', 'ASC']],
+    attributes: ['createdAt'],
+  });
+  if (!first?.createdAt) return 0;
+  const ms = Date.now() - new Date(first.createdAt).getTime();
+  return Math.floor(ms / (24 * 3600000));
+}
+
 export async function memberStoppedGiftSuggestions(memberId) {
   const user = await User.findByPk(memberId, { attributes: ['id', 'settings'] });
   return Boolean(getMemberAiSettings(user).stopGiftSuggestions);
@@ -489,12 +507,21 @@ export async function maybeSuggestGift({ companion, memberId, chatId, io }) {
   const messageCount = await countMutualMessages(memberId, companion.id);
   if (messageCount < minMessages) return null;
 
+  // Wait until the chat has been active at least N days (default 3)
+  const minActiveDays = Math.max(0, parseInt(persona.giftSuggestMinActiveDays, 10) || 3);
+  if (minActiveDays > 0) {
+    const activeDays = await mutualChatActiveDays(memberId, companion.id);
+    if (activeDays < minActiveDays) return null;
+  }
+
+  // Cooldown between suggestions (default 72h = 3 days)
+  const minHours = Math.max(1, parseInt(persona.giftSuggestMinHours, 10) || 72);
   const recentSuggest = await AiGiftEvent.findOne({
     where: {
       memberId,
       companionId: companion.id,
       eventType: 'suggested',
-      created_at: { [Op.gte]: new Date(Date.now() - 7 * 24 * 3600000) },
+      created_at: { [Op.gte]: new Date(Date.now() - minHours * 3600000) },
     },
   });
   if (recentSuggest) return null;

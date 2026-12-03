@@ -86,6 +86,14 @@ export function mountInternalMobileProxies(app) {
   });
 
   app.get('/api/health/mobile-worker', async (_req, res) => {
+    // Cold start: try to spawn before reporting down (CRM switch depends on this)
+    if (!(await isMobileWorkerUp())) {
+      try {
+        await ensureMobileWorker();
+      } catch (err) {
+        console.error('[proxy] wake on health failed:', err.message);
+      }
+    }
     const up = await isMobileWorkerUp();
     res.status(up ? 200 : 503).json({
       mobileWorker: up ? 'up' : 'down',
