@@ -62,6 +62,7 @@ import translateRoutes from './routes/translate.js';
 import compatibilityRoutes from './routes/compatibility.js';
 import createMobileRouter from './routes/mobile/index.js';
 import wellKnownRoutes from './routes/wellKnown.js';
+import { mountInternalMobileProxies } from './utils/internalMobileProxy.js';
 
 dotenv.config({ path: '.env' });
 // Mobile RN uses MOBILE_DB_* / MOBILE_PORT from the same .env when MOBILE_DB_ENV=1
@@ -206,6 +207,9 @@ app.use(
   handleStripeWebhook
 );
 
+// Website → mobile DB worker (must be before body parsers so streams proxy correctly)
+mountInternalMobileProxies(app);
+
 // JSON / urlencoded only — never buffer multipart bodies here (avoids raw-body 413 before multer runs).
 const jsonParser = express.json({ limit: '50mb' });
 const urlencodedParser = express.urlencoded({ extended: true, limit: '50mb' });
@@ -214,6 +218,8 @@ app.use((req, res, next) => {
   if (ct.includes('multipart/form-data')) {
     return next();
   }
+  // Proxied CRM/mobile paths already handled above
+  if (req.path.startsWith('/__crm_mobile')) return next();
   jsonParser(req, res, (err) => {
     if (err) return next(err);
     urlencodedParser(req, res, next);
@@ -1040,26 +1046,6 @@ const startServer = async () => {
         console.warn('⚠️ Email: No SENDGRID_API_KEY or SMTP_* set — login links and notifications will not be sent');
       }
 
-      // Mobile process: when CRM toggles common/separate DB, exit so parent/PM2 restarts us on the new DB.
-      if (process.env.MOBILE_DB_ENV === '1') {
-        Promise.all([
-          import('./utils/mobileDbModeWatch.js'),
-          import('./utils/mobileDbEnv.js'),
-        ])
-          .then(([{ watchMobileDbMode }, { readMobileDbMode }]) => {
-            const bootMode = readMobileDbMode();
-            watchMobileDbMode(bootMode, (nextMode) => {
-              console.log(
-                `[MOBILE] DB mode changed → ${nextMode}. Exiting so process restarts on the correct database…`
-              );
-              // Delay so in-flight CRM responses can finish.
-              setTimeout(() => process.exit(0), 1500);
-            });
-          })
-          .catch((err) => {
-            console.warn('[MOBILE] mode watcher unavailable:', err.message);
-          });
-      }
     });
   } catch (error) {
     console.error('Failed to start server:', error);

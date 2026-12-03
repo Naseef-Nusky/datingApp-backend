@@ -9,10 +9,10 @@ dotenv.config({ path: '.env' });
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /**
- * Mobile API (`MOBILE_DB_ENV=1`):
- * - MOBILE_DB_MODE=separate → MOBILE_DB_*
- * - MOBILE_DB_MODE=common   → same DB_* as website (CRM toggle)
- * Website (`npm run dev`) always uses DB_*.
+ * Website process: always DB_*.
+ * Mobile process (`MOBILE_DB_ENV=1`): always MOBILE_DB_* (CRM / RN separate DB).
+ * MOBILE_DB_MODE (common|separate) only controls whether the website proxies
+ * `/api/mobile` to the mobile worker — it does not change this process's connection.
  */
 function resolveMobileDbMode() {
   try {
@@ -31,10 +31,9 @@ function resolveMobileDbMode() {
 }
 
 const mobileDbMode = resolveMobileDbMode();
-// Keep env in sync with file so watchers / logs match the active connection.
 process.env.MOBILE_DB_MODE = mobileDbMode;
-const useMobileDb =
-  process.env.MOBILE_DB_ENV === '1' && mobileDbMode === 'separate';
+const isMobileProcess = process.env.MOBILE_DB_ENV === '1';
+const useMobileDb = isMobileProcess;
 const dbEnv = (key, fallback = undefined) => {
   if (useMobileDb) {
     const mobileVal = process.env[`MOBILE_${key}`];
@@ -100,16 +99,10 @@ if (useSSL) {
   };
 }
 
-const isMobileProcess = process.env.MOBILE_DB_ENV === '1';
-const dbLabel = isMobileProcess
-  ? useMobileDb
-    ? 'MOBILE (separate DB)'
-    : 'MOBILE (common/website DB)'
-  : 'WEBSITE';
 const dbName = dbEnv('DB_NAME', 'datingapp');
 console.log(
-  `[DB] process=${isMobileProcess ? 'mobile' : 'website'} mode=${isMobileProcess ? mobileDbMode : 'n/a'} ` +
-    `env=${useMobileDb ? 'MOBILE_DB_*' : 'DB_*'} host=${dbHost} name=${dbName}`
+  `[DB] process=${isMobileProcess ? 'mobile' : 'website'} ` +
+    `rnMode=${mobileDbMode} env=${useMobileDb ? 'MOBILE_DB_*' : 'DB_*'} host=${dbHost} name=${dbName}`
 );
 
 const sequelize = new Sequelize(
@@ -172,14 +165,10 @@ const connectDB = async () => {
     await authenticateWithRetry();
     console.log('================================================');
     if (isMobileProcess) {
-      console.log(
-        useMobileDb
-          ? '✅ MOBILE PostgreSQL connected (separate MOBILE_DB_*)'
-          : '✅ MOBILE PostgreSQL connected (common website DB_*)'
-      );
-      console.log(`   CRM mode: ${mobileDbMode}`);
+      console.log('✅ MOBILE PostgreSQL connected (MOBILE_DB_*)');
     } else {
-      console.log('✅ WEBSITE PostgreSQL connected');
+      console.log('✅ WEBSITE PostgreSQL connected (DB_*)');
+      console.log(`   RN /api/mobile mode: ${mobileDbMode} (separate → proxy to mobile worker)`);
     }
     console.log(`   env:  ${useMobileDb ? 'MOBILE_DB_*' : 'DB_*'}`);
     console.log(`   host: ${dbHost}`);
