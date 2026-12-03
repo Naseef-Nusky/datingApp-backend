@@ -54,7 +54,8 @@ function start(name, extraEnv = {}) {
 }
 
 console.log('Starting WEBSITE + MOBILE with one command…');
-start('WEBSITE');
+// Parent already starts mobile — disable website auto-spawn
+start('WEBSITE', { AUTO_SPAWN_MOBILE: '0' });
 start('MOBILE', { MOBILE_DB_ENV: '1' });
 
 function shutdown(sig) {

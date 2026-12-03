@@ -1,12 +1,14 @@
 /**
- * Production PM2: website (DB_*) + mobile (MOBILE_DB_*).
+ * Production PM2 — one app is enough.
+ * Website reads the same .env and auto-starts a MOBILE_DB_* worker on MOBILE_PORT (default 5002).
+ * CRM "mobile DB" uses /__crm_mobile → that worker.
  *
+ *   cd /var/www/backend
+ *   pm2 delete datingapp-backend datingapp-backend-mobile 2>/dev/null
  *   pm2 start ecosystem.config.cjs
  *   pm2 save
  *
- * Nginx only needs to point at the website port (default 5000).
- * CRM "mobile DB" uses https://api…/__crm_mobile → proxied to mobile worker.
- * RN "separate" mode proxies /api/mobile to the mobile worker.
+ * Require in .env: MOBILE_DB_HOST, MOBILE_DB_*, MOBILE_PORT=5002
  */
 module.exports = {
   apps: [
@@ -17,19 +19,6 @@ module.exports = {
       exec_mode: 'fork',
       env: {
         NODE_ENV: 'production',
-      },
-    },
-    {
-      name: 'datingapp-backend-mobile',
-      script: 'server.js',
-      instances: 1,
-      exec_mode: 'fork',
-      env: {
-        NODE_ENV: 'production',
-        MOBILE_DB_ENV: '1',
-        // Bound on localhost only via website /__crm_mobile + /api/mobile proxy.
-        // Override with MOBILE_PORT in .env if needed (server remaps PORT).
-        MOBILE_PORT: '5002',
       },
     },
   ],

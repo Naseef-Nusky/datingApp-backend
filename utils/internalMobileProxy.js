@@ -31,7 +31,7 @@ export function mountInternalMobileProxies(app) {
             res.end(
               JSON.stringify({
                 message:
-                  'Mobile DB API is not running. On the server run: pm2 start ecosystem.config.cjs (or npm run start:mobile).',
+                  'Mobile DB API is not running on this server. Restart the website API so it can auto-start the mobile worker (needs MOBILE_DB_HOST + MOBILE_PORT in .env), or run: pm2 start ecosystem.config.cjs',
               })
             );
           }

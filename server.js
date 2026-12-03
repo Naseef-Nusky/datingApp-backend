@@ -1046,6 +1046,12 @@ const startServer = async () => {
         console.warn('⚠️ Email: No SENDGRID_API_KEY or SMTP_* set — login links and notifications will not be sent');
       }
 
+      // After website is up: auto-start MOBILE_DB_* worker from same .env (non-blocking)
+      if (process.env.MOBILE_DB_ENV !== '1') {
+        import('./utils/ensureMobileWorker.js')
+          .then(({ ensureMobileWorker }) => ensureMobileWorker())
+          .catch((err) => console.warn('[mobile-worker] auto-start failed:', err.message));
+      }
     });
   } catch (error) {
     console.error('Failed to start server:', error);
