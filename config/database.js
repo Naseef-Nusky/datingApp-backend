@@ -31,6 +31,8 @@ function resolveMobileDbMode() {
 }
 
 const mobileDbMode = resolveMobileDbMode();
+// Keep env in sync with file so watchers / logs match the active connection.
+process.env.MOBILE_DB_MODE = mobileDbMode;
 const useMobileDb =
   process.env.MOBILE_DB_ENV === '1' && mobileDbMode === 'separate';
 const dbEnv = (key, fallback = undefined) => {

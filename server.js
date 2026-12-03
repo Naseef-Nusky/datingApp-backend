@@ -1039,6 +1039,26 @@ const startServer = async () => {
       } else {
         console.warn('⚠️ Email: No SENDGRID_API_KEY or SMTP_* set — login links and notifications will not be sent');
       }
+
+      // Mobile process: when CRM toggles common/separate DB, exit so parent/PM2 restarts us on the new DB.
+      if (process.env.MOBILE_DB_ENV === '1') {
+        Promise.all([
+          import('./utils/mobileDbModeWatch.js'),
+          import('./utils/mobileDbEnv.js'),
+        ])
+          .then(([{ watchMobileDbMode }, { readMobileDbMode }]) => {
+            const bootMode = readMobileDbMode();
+            watchMobileDbMode(bootMode, (nextMode) => {
+              console.log(
+                `[MOBILE] DB mode changed → ${nextMode}. Exiting so process restarts on the correct database…`
+              );
+              process.exit(0);
+            });
+          })
+          .catch((err) => {
+            console.warn('[MOBILE] mode watcher unavailable:', err.message);
+          });
+      }
     });
   } catch (error) {
     console.error('Failed to start server:', error);

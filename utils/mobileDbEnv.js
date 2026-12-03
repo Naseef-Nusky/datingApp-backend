@@ -50,7 +50,11 @@ export function readMobileDbMode() {
 export function writeMobileDbMode(mode) {
   const next = normalizeMobileDbMode(mode);
   fs.mkdirSync(path.dirname(MODE_PATH), { recursive: true });
-  fs.writeFileSync(MODE_PATH, `${JSON.stringify({ mode: next }, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(
+    MODE_PATH,
+    `${JSON.stringify({ mode: next, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+    'utf8'
+  );
   process.env.MOBILE_DB_MODE = next;
   return next;
 }
@@ -108,17 +112,36 @@ export function getMobileDbSettings() {
 }
 
 /**
- * Update MOBILE_* keys in datingApp-backend/.env (same file as website).
- * Leaves all other keys untouched.
+ * Persist MOBILE_DB_MODE (always) and optional MOBILE_* credentials in .env.
+ * Mode is written to config/mobileDbMode.json so the mobile process can auto-restart.
+ * Credential updates require a writable .env; mode-only updates work without it (production).
  */
 export function updateMobileDbSettings(partial = {}) {
-  if (!fs.existsSync(ENV_PATH)) {
-    throw new Error('.env file not found');
-  }
-
   const current = getMobileDbSettings();
   const mode = normalizeMobileDbMode(partial.mode ?? current.mode ?? 'separate');
   writeMobileDbMode(mode);
+
+  const credentialKeys = [
+    'mobilePort',
+    'host',
+    'port',
+    'name',
+    'user',
+    'password',
+    'ssl',
+    'sslCa',
+  ];
+  const wantsCreds = credentialKeys.some(
+    (k) => partial[k] !== undefined && partial[k] !== null && String(partial[k]).trim() !== ''
+  );
+
+  if (!fs.existsSync(ENV_PATH)) {
+    process.env.MOBILE_DB_MODE = mode;
+    if (wantsCreds) {
+      throw new Error('.env file not found — cannot update MOBILE_DB_* credentials');
+    }
+    return getMobileDbSettings();
+  }
 
   const next = {
     MOBILE_PORT: String(partial.mobilePort ?? current.mobilePort ?? '5002').trim(),
@@ -164,9 +187,17 @@ export function updateMobileDbSettings(partial = {}) {
     }
   }
 
-  fs.writeFileSync(ENV_PATH, updated.join('\n').replace(/\n+$/, '\n'), 'utf8');
+  try {
+    fs.writeFileSync(ENV_PATH, updated.join('\n').replace(/\n+$/, '\n'), 'utf8');
+  } catch (err) {
+    // Production may mount env as read-only; mode file is enough for the switch.
+    if (wantsCreds) throw err;
+    console.warn(
+      `[mobile-db] Could not write .env (${err.message}). Mode saved to mobileDbMode.json only.`
+    );
+  }
 
-  // Refresh process.env for this website process (mobile process needs restart)
+  // Refresh process.env for this website process (mobile process auto-restarts)
   for (const key of MOBILE_KEYS) {
     process.env[key] = next[key] ?? '';
   }
