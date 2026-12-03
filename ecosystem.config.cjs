@@ -21,7 +21,8 @@ module.exports = {
       exec_mode: 'fork',
       env: {
         NODE_ENV: 'production',
-        AUTO_SPAWN_MOBILE: '0',
+        // startBoth already runs the mobile child; allow spawn as fallback if it dies
+        AUTO_SPAWN_MOBILE: '1',
       },
     },
   ],

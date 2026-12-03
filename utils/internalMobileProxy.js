@@ -86,7 +86,7 @@ export function mountInternalMobileProxies(app) {
   });
 
   app.get('/api/health/mobile-worker', async (_req, res) => {
-    // Cold start: try to spawn before reporting down (CRM switch depends on this)
+    // Cold start: try to spawn before reporting down (CRM RN mode switch depends on this)
     if (!(await isMobileWorkerUp())) {
       try {
         await ensureMobileWorker();
@@ -95,10 +95,15 @@ export function mountInternalMobileProxies(app) {
       }
     }
     const up = await isMobileWorkerUp();
+    const port = process.env.MOBILE_PORT || '5002';
     res.status(up ? 200 : 503).json({
       mobileWorker: up ? 'up' : 'down',
       target: mobileTarget(),
       mode: readMobileDbMode(),
+      mobilePort: port,
+      hint: up
+        ? undefined
+        : 'Start with: pm2 start ecosystem.config.cjs (startBoth). Check MOBILE_DB_* and that nothing else binds MOBILE_PORT.',
     });
   });
 
