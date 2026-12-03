@@ -1,24 +1,27 @@
 /**
- * Production PM2 — one app is enough.
- * Website reads the same .env and auto-starts a MOBILE_DB_* worker on MOBILE_PORT (default 5002).
- * CRM "mobile DB" uses /__crm_mobile → that worker.
+ * Production = local: website (DB_*) + mobile (MOBILE_DB_*) from the same datingApp-backend/.env
  *
  *   cd /var/www/backend
  *   pm2 delete datingapp-backend datingapp-backend-mobile 2>/dev/null
  *   pm2 start ecosystem.config.cjs
  *   pm2 save
+ *   pm2 logs datingapp-backend
  *
- * Require in .env: MOBILE_DB_HOST, MOBILE_DB_*, MOBILE_PORT=5002
+ * Expect logs:
+ *   [WEBSITE] 🚀 Server is running on 0.0.0.0:5000
+ *   [MOBILE]  ✅ MOBILE PostgreSQL connected (MOBILE_DB_*)
+ *   [MOBILE]  🚀 Server is running on 0.0.0.0:5002
  */
 module.exports = {
   apps: [
     {
       name: 'datingapp-backend',
-      script: 'server.js',
+      script: 'scripts/startBoth.js',
       instances: 1,
       exec_mode: 'fork',
       env: {
         NODE_ENV: 'production',
+        AUTO_SPAWN_MOBILE: '0',
       },
     },
   ],

@@ -11,15 +11,12 @@ function isPortOpen(port) {
   });
 }
 
+let childProc = null;
+let starting = null;
+
 /**
- * Website process: if MOBILE_DB_* is configured but no mobile worker is listening,
- * spawn one automatically (same .env). Covers single-process PM2 deploys.
- *
- * Skip when:
- * - already the mobile worker
- * - AUTO_SPAWN_MOBILE=0
- * - no MOBILE_DB_HOST
- * - something already bound to MOBILE_PORT (devBoth / ecosystem / startBoth)
+ * Website process: ensure a MOBILE_DB_* worker is listening on MOBILE_PORT.
+ * Safe to call multiple times (e.g. from proxy 502 recovery).
  */
 export async function ensureMobileWorker() {
   if (process.env.MOBILE_DB_ENV === '1') return null;
@@ -35,47 +32,77 @@ export async function ensureMobileWorker() {
 
   if (await isPortOpen(port)) {
     console.log(`[mobile-worker] already listening on 127.0.0.1:${port}`);
-    return null;
+    return childProc;
   }
 
-  console.log(
-    `[mobile-worker] starting MOBILE_DB_* worker on port ${port} (same .env, MOBILE_DB_ENV=1)…`
-  );
+  if (starting) return starting;
 
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: process.cwd(),
-    env: {
-      ...process.env,
-      MOBILE_DB_ENV: '1',
-      MOBILE_PORT: String(port),
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  const tag = (buf, stream) => {
-    for (const line of buf.toString().split(/\r?\n/)) {
-      if (line) stream.write(`[MOBILE] ${line}\n`);
-    }
-  };
-  child.stdout.on('data', (d) => tag(d, process.stdout));
-  child.stderr.on('data', (d) => tag(d, process.stderr));
-  child.on('exit', (code, signal) => {
-    console.error(
-      `[mobile-worker] exited code=${code} signal=${signal || ''} — CRM mobile DB will return 502 until restarted`
+  starting = (async () => {
+    console.log(
+      `[mobile-worker] starting MOBILE_DB_* worker on port ${port} (same .env, MOBILE_DB_ENV=1)…`
     );
-  });
 
-  // Wait briefly for listen
-  for (let i = 0; i < 40; i++) {
-    await new Promise((r) => setTimeout(r, 250));
-    if (await isPortOpen(port)) {
-      console.log(`[mobile-worker] ready on 127.0.0.1:${port}`);
-      return child;
+    if (childProc && !childProc.killed) {
+      try {
+        childProc.kill('SIGTERM');
+      } catch {
+        /* ignore */
+      }
     }
-  }
 
-  console.error(
-    `[mobile-worker] still not listening on ${port} after ~10s — check MOBILE_DB_* credentials / SSL CA`
-  );
-  return child;
+    const child = spawn(process.execPath, ['server.js'], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        MOBILE_DB_ENV: '1',
+        MOBILE_PORT: String(port),
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    childProc = child;
+
+    const tag = (buf, stream) => {
+      for (const line of buf.toString().split(/\r?\n/)) {
+        if (line) stream.write(`[MOBILE] ${line}\n`);
+      }
+    };
+    child.stdout.on('data', (d) => tag(d, process.stdout));
+    child.stderr.on('data', (d) => tag(d, process.stderr));
+    child.on('exit', (code, signal) => {
+      console.error(
+        `[mobile-worker] exited code=${code} signal=${signal || ''} — will retry on next CRM mobile request`
+      );
+      childProc = null;
+    });
+
+    for (let i = 0; i < 60; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      if (await isPortOpen(port)) {
+        console.log(`[mobile-worker] ready on 127.0.0.1:${port}`);
+        return child;
+      }
+      if (child.exitCode != null) {
+        console.error(
+          `[mobile-worker] failed to start (exit ${child.exitCode}). Check MOBILE_DB_* and ca-certificate.crt`
+        );
+        return null;
+      }
+    }
+
+    console.error(
+      `[mobile-worker] still not listening on ${port} after ~15s — check MOBILE_DB_* / SSL CA / DigitalOcean Trusted Sources`
+    );
+    return child;
+  })();
+
+  try {
+    return await starting;
+  } finally {
+    starting = null;
+  }
+}
+
+export async function isMobileWorkerUp() {
+  const port = parseInt(process.env.MOBILE_PORT || '5002', 10);
+  return isPortOpen(port);
 }

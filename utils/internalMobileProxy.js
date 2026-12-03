@@ -1,46 +1,66 @@
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import { readMobileDbMode } from './mobileDbEnv.js';
+import { ensureMobileWorker, isMobileWorkerUp } from './ensureMobileWorker.js';
 
 function mobileTarget() {
   const port = process.env.MOBILE_PORT || '5002';
   return `http://127.0.0.1:${port}`;
 }
 
+async function ensureThenProxy(proxy, req, res, next) {
+  if (!(await isMobileWorkerUp())) {
+    try {
+      await ensureMobileWorker();
+    } catch (err) {
+      console.error('[proxy] ensureMobileWorker failed:', err.message);
+    }
+  }
+  if (!(await isMobileWorkerUp())) {
+    if (!res.headersSent) {
+      res.status(502).json({
+        message:
+          'Mobile DB worker failed to start. On the server check: MOBILE_DB_HOST, MOBILE_PORT=5002, ca-certificate.crt, and pm2 logs. Prefer: pm2 start ecosystem.config.cjs (runs startBoth like local).',
+      });
+    }
+    return;
+  }
+  return proxy(req, res, next);
+}
+
 /**
  * Website process only: route CRM + (optional) RN traffic to the mobile worker
- * that is always connected to MOBILE_DB_*. No public second port required.
+ * that is always connected to MOBILE_DB_*.
  */
 export function mountInternalMobileProxies(app) {
   if (process.env.MOBILE_DB_ENV === '1') return;
 
   const target = mobileTarget();
 
-  // CRM → mobile DB (same public API host, path prefix only)
-  app.use(
-    '/__crm_mobile',
-    createProxyMiddleware({
-      target,
-      changeOrigin: true,
-      pathRewrite: { '^/__crm_mobile': '' },
-      ws: true,
-      on: {
-        error(err, _req, res) {
-          console.error('[proxy __crm_mobile]', err.message);
-          if (res && !res.headersSent) {
-            res.writeHead(502, { 'Content-Type': 'application/json' });
-            res.end(
-              JSON.stringify({
-                message:
-                  'Mobile DB API is not running on this server. Restart the website API so it can auto-start the mobile worker (needs MOBILE_DB_HOST + MOBILE_PORT in .env), or run: pm2 start ecosystem.config.cjs',
-              })
-            );
-          }
-        },
+  const crmProxy = createProxyMiddleware({
+    target,
+    changeOrigin: true,
+    pathRewrite: { '^/__crm_mobile': '' },
+    ws: true,
+    on: {
+      error(err, _req, res) {
+        console.error('[proxy __crm_mobile]', err.message);
+        if (res && !res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              message:
+                'Mobile DB worker is not reachable. Restart with: pm2 start ecosystem.config.cjs (startBoth). Check MOBILE_DB_* in .env.',
+            })
+          );
+        }
       },
-    })
-  );
+    },
+  });
 
-  // RN /api/mobile → mobile DB only when mode is "separate"
+  app.use('/__crm_mobile', (req, res, next) => {
+    ensureThenProxy(crmProxy, req, res, next);
+  });
+
   const mobileApiProxy = createProxyMiddleware({
     target,
     changeOrigin: true,
@@ -52,8 +72,7 @@ export function mountInternalMobileProxies(app) {
           res.writeHead(502, { 'Content-Type': 'application/json' });
           res.end(
             JSON.stringify({
-              message:
-                'Mobile DB API is not running. Start datingapp-backend-mobile (MOBILE_DB_ENV=1).',
+              message: 'Mobile DB worker is not reachable for /api/mobile.',
             })
           );
         }
@@ -63,7 +82,16 @@ export function mountInternalMobileProxies(app) {
 
   app.use('/api/mobile', (req, res, next) => {
     if (readMobileDbMode() !== 'separate') return next();
-    return mobileApiProxy(req, res, next);
+    return ensureThenProxy(mobileApiProxy, req, res, next);
+  });
+
+  app.get('/api/health/mobile-worker', async (_req, res) => {
+    const up = await isMobileWorkerUp();
+    res.status(up ? 200 : 503).json({
+      mobileWorker: up ? 'up' : 'down',
+      target: mobileTarget(),
+      mode: readMobileDbMode(),
+    });
   });
 
   console.log(
