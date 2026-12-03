@@ -18,7 +18,11 @@ import { getSiteSettings } from '../utils/siteSettings.js';
 import { recordCrmNewUserEvent } from '../utils/crmEvents.js';
 import { scheduleNewUserStreamerEmail } from '../utils/newUserStreamerEmail.js';
 import { getFrontendUrl, getEmailFrontendUrl } from '../utils/frontendUrl.js';
-import { buildLoginCallbackUrl, getMobileAppWebBase } from '../utils/universalLinks.js';
+import {
+  buildLoginCallbackUrl,
+  buildNativeLoginDeepLink,
+  getMobileAppWebBase,
+} from '../utils/universalLinks.js';
 import {
   findCrmStaffByEmail,
   findAppDatingUserByEmail,
@@ -795,6 +799,37 @@ router.post('/resend-verification', [body('email').isEmail()], async (req, res) 
   }
 });
 
+// @route   GET /api/auth/open-login-link?token=
+// @desc    Email-friendly bridge: redirects custom-scheme deep link into the native app
+// @access  Public
+router.get('/open-login-link', (req, res) => {
+  try {
+    const token = String(req.query.token || '').trim();
+    if (!token) {
+      return res.status(400).type('html').send('<p>Missing login token.</p>');
+    }
+    const deep = buildNativeLoginDeepLink(token);
+    const safeDeep = deep.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    return res.status(200).type('html').send(`<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="refresh" content="0;url=${safeDeep}" />
+  <title>Opening Vantage Dating…</title>
+</head>
+<body style="font-family: system-ui, sans-serif; padding: 24px; text-align: center;">
+  <p>Opening the Vantage Dating app…</p>
+  <p><a href="${safeDeep}">Tap here if the app does not open</a></p>
+  <script>window.location.replace(${JSON.stringify(deep)});</script>
+</body>
+</html>`);
+  } catch (e) {
+    console.error('open-login-link error:', e);
+    return res.status(500).type('html').send(`<p>${e.message || 'Could not open login link.'}</p>`);
+  }
+});
+
 // @route   POST /api/auth/send-login-link
 // @desc    Send magic login link to email (email-based signup/login, no password)
 // @access  Public
@@ -877,6 +912,7 @@ router.post(
           return res.status(200).json({
             message: 'Login link sent',
             email: normalizedEmail,
+            loginUrl,
             _devLoginLink: loginUrl,
           });
         }
@@ -884,10 +920,16 @@ router.post(
         return res.status(500).json({ message: 'Failed to send login email. Please try again.' });
       }
 
-      res.status(200).json({
+      // Always return loginUrl for native clients so RN can open the link in-app
+      // (custom schemes in email apps are often not tappable).
+      const payload = {
         message: 'Login link sent',
         email: normalizedEmail,
-      });
+      };
+      if (linkDelivery === 'ios-native') {
+        payload.loginUrl = loginUrl;
+      }
+      res.status(200).json(payload);
     } catch (error) {
       console.error('Send login link error:', error);
       res.status(500).json({ message: 'Server error' });

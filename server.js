@@ -63,7 +63,11 @@ import compatibilityRoutes from './routes/compatibility.js';
 import createMobileRouter from './routes/mobile/index.js';
 import wellKnownRoutes from './routes/wellKnown.js';
 
-dotenv.config();
+dotenv.config({ path: '.env' });
+// Mobile RN uses MOBILE_DB_* / MOBILE_PORT from the same .env when MOBILE_DB_ENV=1
+if (process.env.MOBILE_DB_ENV === '1' && process.env.MOBILE_PORT) {
+  process.env.PORT = process.env.MOBILE_PORT;
+}
 
 // Allowed origins for CORS
 // Priority: 1) CORS_ORIGINS  2) FRONTEND_URL + CRM_URL  3) Fallback list (production + localhost)

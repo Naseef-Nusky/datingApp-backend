@@ -4,19 +4,54 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-dotenv.config();
+dotenv.config({ path: '.env' });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-const dbHost = process.env.DB_HOST || 'localhost';
+/**
+ * Mobile API (`MOBILE_DB_ENV=1`):
+ * - MOBILE_DB_MODE=separate → MOBILE_DB_*
+ * - MOBILE_DB_MODE=common   → same DB_* as website (CRM toggle)
+ * Website (`npm run dev`) always uses DB_*.
+ */
+function resolveMobileDbMode() {
+  try {
+    const modePath = path.join(__dirname, 'mobileDbMode.json');
+    if (fs.existsSync(modePath)) {
+      const j = JSON.parse(fs.readFileSync(modePath, 'utf8'));
+      const m = String(j.mode || '').toLowerCase();
+      if (m === 'common' || m === 'shared' || m === 'website') return 'common';
+      if (m === 'separate' || m === 'mobile') return 'separate';
+    }
+  } catch {
+    /* ignore */
+  }
+  const m = String(process.env.MOBILE_DB_MODE || 'separate').toLowerCase();
+  return m === 'common' || m === 'shared' || m === 'website' ? 'common' : 'separate';
+}
+
+const mobileDbMode = resolveMobileDbMode();
+const useMobileDb =
+  process.env.MOBILE_DB_ENV === '1' && mobileDbMode === 'separate';
+const dbEnv = (key, fallback = undefined) => {
+  if (useMobileDb) {
+    const mobileVal = process.env[`MOBILE_${key}`];
+    if (mobileVal !== undefined && mobileVal !== '') return mobileVal;
+  }
+  const val = process.env[key];
+  return val !== undefined && val !== '' ? val : fallback;
+};
+
+const dbHost = dbEnv('DB_HOST', 'localhost');
+const dbSslFlag = dbEnv('DB_SSL', 'false');
 const isRemoteDb =
   dbHost.includes('ondigitalocean.com') ||
-  process.env.DB_SSL === 'true' ||
-  process.env.DB_SSL === '1';
+  dbSslFlag === 'true' ||
+  dbSslFlag === '1';
 
 const dbConfig = {
   host: dbHost,
-  port: parseInt(process.env.DB_PORT || '5432', 10),
+  port: parseInt(dbEnv('DB_PORT', '5432'), 10),
   dialect: 'postgres',
   logging: process.env.NODE_ENV === 'development' ? console.log : false,
   pool: {
@@ -45,14 +80,15 @@ const dbConfig = {
 // SSL for hosted DB (e.g. Digital Ocean Managed PostgreSQL)
 const useSSL = isRemoteDb;
 if (useSSL) {
-  const caPath = process.env.DB_SSL_CA
-    ? path.isAbsolute(process.env.DB_SSL_CA)
-      ? process.env.DB_SSL_CA
-      : path.resolve(process.cwd(), process.env.DB_SSL_CA)
+  const sslCa = dbEnv('DB_SSL_CA');
+  const caPath = sslCa
+    ? path.isAbsolute(sslCa)
+      ? sslCa
+      : path.resolve(process.cwd(), sslCa)
     : path.join(__dirname, '..', 'ca-certificate.crt');
   if (!fs.existsSync(caPath)) {
     console.warn(
-      `⚠️ DB SSL enabled but CA file not found at ${caPath}. Set DB_SSL_CA in .env or place ca-certificate.crt in backend folder.`
+      `⚠️ DB SSL enabled but CA file not found at ${caPath}. Set ${useMobileDb ? 'MOBILE_DB_SSL_CA' : 'DB_SSL_CA'} in .env or place ca-certificate.crt in backend folder.`
     );
   }
   dbConfig.dialectOptions.ssl = {
@@ -62,10 +98,22 @@ if (useSSL) {
   };
 }
 
+const isMobileProcess = process.env.MOBILE_DB_ENV === '1';
+const dbLabel = isMobileProcess
+  ? useMobileDb
+    ? 'MOBILE (separate DB)'
+    : 'MOBILE (common/website DB)'
+  : 'WEBSITE';
+const dbName = dbEnv('DB_NAME', 'datingapp');
+console.log(
+  `[DB] process=${isMobileProcess ? 'mobile' : 'website'} mode=${isMobileProcess ? mobileDbMode : 'n/a'} ` +
+    `env=${useMobileDb ? 'MOBILE_DB_*' : 'DB_*'} host=${dbHost} name=${dbName}`
+);
+
 const sequelize = new Sequelize(
-  process.env.DB_NAME || 'datingapp',
-  process.env.DB_USER || 'postgres',
-  process.env.DB_PASSWORD || '',
+  dbName,
+  dbEnv('DB_USER', 'postgres'),
+  dbEnv('DB_PASSWORD', ''),
   dbConfig
 );
 
@@ -120,7 +168,21 @@ async function authenticateWithRetry() {
 const connectDB = async () => {
   try {
     await authenticateWithRetry();
-    console.log('✅ PostgreSQL Connected successfully');
+    console.log('================================================');
+    if (isMobileProcess) {
+      console.log(
+        useMobileDb
+          ? '✅ MOBILE PostgreSQL connected (separate MOBILE_DB_*)'
+          : '✅ MOBILE PostgreSQL connected (common website DB_*)'
+      );
+      console.log(`   CRM mode: ${mobileDbMode}`);
+    } else {
+      console.log('✅ WEBSITE PostgreSQL connected');
+    }
+    console.log(`   env:  ${useMobileDb ? 'MOBILE_DB_*' : 'DB_*'}`);
+    console.log(`   host: ${dbHost}`);
+    console.log(`   name: ${dbName}`);
+    console.log('================================================');
 
     const migrationPath = path.join(
       __dirname,

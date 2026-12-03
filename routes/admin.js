@@ -2826,6 +2826,79 @@ router.get('/payments', protect, admin, async (req, res) => {
   }
 });
 
+// @route   GET /api/admin/mobile-db-settings
+// @desc    Read MOBILE_DB_* from shared .env (RN mobile DB)
+// @access  Admin
+router.get('/mobile-db-settings', protect, admin, async (req, res) => {
+  try {
+    const { getMobileDbSettings } = await import('../utils/mobileDbEnv.js');
+    res.json({ settings: getMobileDbSettings() });
+  } catch (error) {
+    console.error('Error fetching mobile DB settings:', error);
+    res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// @route   PUT /api/admin/mobile-db-settings
+// @desc    Update MOBILE_DB_MODE (and optional MOBILE_DB_*) — restart mobile process after save
+// @access  Admin
+router.put(
+  '/mobile-db-settings',
+  protect,
+  admin,
+  [
+    body('mode').optional().isString().trim().isIn(['common', 'separate', 'shared', 'website', 'mobile']),
+    body('mobilePort').optional().isString().trim(),
+    body('host').optional().isString().trim().isLength({ max: 255 }),
+    body('port').optional().isString().trim(),
+    body('name').optional().isString().trim().isLength({ max: 120 }),
+    body('user').optional().isString().trim().isLength({ max: 120 }),
+    body('password').optional().isString(),
+    body('ssl').optional().isString().trim(),
+    body('sslCa').optional().isString().trim().isLength({ max: 500 }),
+  ],
+  async (req, res) => {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ errors: errors.array() });
+      }
+      const { updateMobileDbSettings, normalizeMobileDbMode } = await import(
+        '../utils/mobileDbEnv.js'
+      );
+      const settings = updateMobileDbSettings(req.body || {});
+      const mode = normalizeMobileDbMode(settings.mode);
+      res.json({
+        settings,
+        message:
+          mode === 'common'
+            ? 'Mobile will use the common website DB. Restart the mobile API process (`npm start` / `npm run start:mobile`).'
+            : 'Mobile will use the separate MOBILE_DB_*. Restart the mobile API process (`npm start` / `npm run start:mobile`).',
+      });
+    } catch (error) {
+      console.error('Error updating mobile DB settings:', error);
+      res.status(500).json({ message: error.message || 'Server error' });
+    }
+  }
+);
+
+// @route   POST /api/admin/mobile-db-settings/test
+// @desc    Test connection to MOBILE_DB_*
+// @access  Admin
+router.post('/mobile-db-settings/test', protect, admin, async (req, res) => {
+  try {
+    const { testMobileDbConnection } = await import('../utils/mobileDbEnv.js');
+    const result = await testMobileDbConnection(req.body || {});
+    res.json(result);
+  } catch (error) {
+    console.error('Mobile DB test failed:', error);
+    res.status(400).json({
+      ok: false,
+      message: error.message || 'Connection failed',
+    });
+  }
+});
+
 // @route   GET /api/admin/site-settings
 // @desc    Site-wide flags (maintenance, registrations, etc.)
 // @access  Admin

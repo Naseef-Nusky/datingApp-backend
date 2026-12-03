@@ -175,6 +175,29 @@ export function buildCapacitorReturnUrl(query = {}) {
   return qs ? `${origin}${dest}?${qs}` : `${origin}${dest}`;
 }
 
+/** Deep link that opens the native RN / Capacitor app. */
+export function buildNativeLoginDeepLink(token) {
+  const scheme = getIosAppLoginScheme();
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*$/.test(scheme)) {
+    throw new Error('Invalid IOS_APP_LOGIN_SCHEME server configuration.');
+  }
+  return `${scheme}://auth/login-callback?token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * Public HTTPS/HTTP bridge used in emails (mail clients often ignore custom schemes).
+ * Opens a tiny HTML page that redirects into the app deep link.
+ */
+export function buildNativeLoginBridgeUrl(token) {
+  const apiBase = normalizeUrl(
+    process.env.API_PUBLIC_URL ||
+      process.env.BACKEND_URL ||
+      `http://127.0.0.1:${process.env.PORT || process.env.MOBILE_PORT || 5000}`
+  );
+  if (!apiBase) return null;
+  return `${apiBase}/api/auth/open-login-link?token=${encodeURIComponent(token)}`;
+}
+
 export function buildLoginCallbackUrl(token, { linkDelivery = 'web', webFallbackBase = '' } = {}) {
   const encoded = encodeURIComponent(token);
 
@@ -183,11 +206,8 @@ export function buildLoginCallbackUrl(token, { linkDelivery = 'web', webFallback
   }
 
   if (linkDelivery === 'ios-native') {
-    const scheme = getIosAppLoginScheme();
-    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*$/.test(scheme)) {
-      throw new Error('Invalid IOS_APP_LOGIN_SCHEME server configuration.');
-    }
-    return `${scheme}://auth/login-callback?token=${encoded}`;
+    // Prefer HTTP(S) bridge so Gmail/Mail make the link tappable, then bounce into the app.
+    return buildNativeLoginBridgeUrl(token) || buildNativeLoginDeepLink(token);
   }
 
   const base = normalizeUrl(webFallbackBase);
