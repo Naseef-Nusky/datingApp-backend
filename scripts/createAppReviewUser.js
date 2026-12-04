@@ -13,11 +13,15 @@ import { User, Profile } from '../models/index.js';
 dotenv.config();
 
 const PLACEHOLDER_PHOTO =
-  'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=400&h=400&fit=crop';
+  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400&h=400&fit=crop';
 
 async function main() {
   const email = (process.env.REVIEW_USER_EMAIL || 'review@vantagedating.com').toLowerCase().trim();
-  const password = process.env.REVIEW_USER_PASSWORD || 'Review@ChangeMe123!';
+  const password = process.env.REVIEW_USER_PASSWORD || 'Review@Vantage2026!';
+  const credits = Math.max(
+    0,
+    parseInt(process.env.REVIEW_USER_CREDITS || '500', 10) || 500
+  );
 
   if (!email || !password || password.length < 8) {
     console.error('Set REVIEW_USER_EMAIL and REVIEW_USER_PASSWORD (min 8 chars) in .env');
@@ -34,6 +38,7 @@ async function main() {
     user.isVerified = true;
     user.registrationComplete = true;
     user.verificationStatus = 'verified';
+    user.credits = credits;
     await user.save();
     console.log('✅ Updated existing review user:', email);
   } else {
@@ -45,18 +50,18 @@ async function main() {
       isActive: true,
       registrationComplete: true,
       verificationStatus: 'verified',
-      credits: 5000,
+      credits,
     });
     await Profile.create({
       userId: user.id,
       firstName: 'App',
       lastName: 'Review',
       age: 30,
-      gender: 'female',
+      gender: 'male',
       bio: 'Demo profile for App Store review.',
       photos: [{ url: PLACEHOLDER_PHOTO }],
       location: { city: 'London', country: 'United Kingdom', isAutoDetected: false },
-      preferences: { lookingFor: 'male', ageRange: { min: 25, max: 55 }, description: 'Review account.' },
+      preferences: { lookingFor: 'female', ageRange: { min: 25, max: 55 }, description: 'Review account.' },
       interests: ['Travel', 'Music'],
       lifestyle: {
         zodiac: 'Leo',
@@ -67,7 +72,7 @@ async function main() {
         haveKids: false,
         smoke: 'No',
         drink: 'Socially',
-        height: "5'6\"",
+        height: "5'11\"",
         bodyType: 'Average',
         eyes: 'Brown',
         hair: 'Brown',
@@ -81,20 +86,22 @@ async function main() {
     profile.firstName = profile.firstName || 'App';
     profile.lastName = profile.lastName || 'Review';
     profile.age = profile.age || 30;
-    profile.gender = profile.gender || 'female';
-    if (!Array.isArray(profile.photos) || profile.photos.length === 0) {
-      profile.photos = [{ url: PLACEHOLDER_PHOTO }];
-    }
-    if (!profile.preferences?.lookingFor) {
-      profile.preferences = { ...(profile.preferences || {}), lookingFor: 'male', ageRange: { min: 25, max: 55 } };
-    }
+    profile.gender = 'male';
+    profile.photos = [{ url: PLACEHOLDER_PHOTO }];
+    profile.preferences = {
+      ...(profile.preferences || {}),
+      lookingFor: 'female',
+      ageRange: profile.preferences?.ageRange || { min: 25, max: 55 },
+    };
     await profile.save();
   }
 
+  await user.reload();
   console.log('\nPaste into App Store Connect → App Review → Demo Account:');
   console.log('  Email:', email);
   console.log('  Password:', password);
-  console.log('\nNotes: password login on /login; no magic link required.\n');
+  console.log('  Credits:', user.credits);
+  console.log('\nNotes: Sign in with email + password (Sign in with password). Demo account has full profile + credits.\n');
 
   await sequelize.close();
 }

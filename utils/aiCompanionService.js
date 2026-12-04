@@ -150,7 +150,120 @@ function formatCompanionSelfFacts(profile, city) {
   return bits.join('\n');
 }
 
-function buildSystemPrompt(companion, memberProfile) {
+const LIFE_STORY_SHARE_RE =
+  /\b(cheat(ed|ing)?|left me|passed away|died|widow|divorc|ex[- ]?(husband|wife|boyfriend|girlfriend)|heartbroken|trauma|abusive|broke my heart|lost (him|her|them)|betrayed)\b/i;
+
+const LIFE_STORY_ANGLES = {
+  woman: [
+    'whether she ever lost a boyfriend or partner she really loved',
+    'whether a partner ever cheated on her',
+    'whether an ex husband or long term partner ever walked out on her',
+  ],
+  man: [
+    'whether he ever lost a girlfriend or partner he really loved',
+    'whether a partner ever cheated on him',
+    'whether an ex wife or long term partner ever walked out on him',
+  ],
+  neutral: [
+    'whether they ever lost a partner they really loved',
+    'whether a partner ever cheated on them',
+    'whether an ex or long term partner ever walked out on them',
+  ],
+};
+
+function memberGenderBucket(memberProfile) {
+  const g = String(memberProfile?.gender || '').toLowerCase();
+  if (/\b(woman|female|girl|she|her)\b/.test(g) || g === 'f') return 'woman';
+  if (/\b(man|male|boy|he|him)\b/.test(g) || g === 'm') return 'man';
+  return 'neutral';
+}
+
+function memberAccountDays(member) {
+  const created = member?.createdAt || member?.created_at;
+  if (!created) return 0;
+  const ms = Date.now() - new Date(created).getTime();
+  return Math.max(0, Math.floor(ms / (24 * 3600000)));
+}
+
+function pickLifeStoryAngle(memberProfile, companionId) {
+  const bucket = memberGenderBucket(memberProfile);
+  const angles = LIFE_STORY_ANGLES[bucket] || LIFE_STORY_ANGLES.neutral;
+  const seed = String(companionId || '')
+    .split('')
+    .reduce((n, ch) => n + ch.charCodeAt(0), 0);
+  return angles[seed % angles.length];
+}
+
+function lifeStoryState(member, companionId) {
+  const map = getMemberAiSettings(member).lifeStoryByCompanion || {};
+  return map[companionId] && typeof map[companionId] === 'object' ? map[companionId] : null;
+}
+
+async function markLifeStoryPrompted(member, companionId, angle) {
+  const settings = { ...(member.settings || {}) };
+  const aiCompanions = { ...(settings.aiCompanions || {}) };
+  const map = { ...(aiCompanions.lifeStoryByCompanion || {}) };
+  map[companionId] = {
+    ...(map[companionId] || {}),
+    promptedAt: new Date().toISOString(),
+    angle: angle || map[companionId]?.angle || null,
+  };
+  aiCompanions.lifeStoryByCompanion = map;
+  settings.aiCompanions = aiCompanions;
+  member.settings = settings;
+  member.changed('settings', true);
+  await member.save();
+}
+
+/**
+ * After the member's first calendar day on the app, gently open a past-relationship
+ * life-story topic once per companion (when rapport exists).
+ */
+async function resolveLifeStoryGuidance({ member, companion, memberMessage, messageCount }) {
+  const companionId = companion.id;
+  const accountDays = memberAccountDays(member);
+  if (accountDays < 1) return { block: '', shouldMark: false, maxTokens: null };
+
+  const existing = lifeStoryState(member, companionId);
+  const memberShared = LIFE_STORY_SHARE_RE.test(String(memberMessage || ''));
+
+  if (memberShared || existing?.sharedAt) {
+    return {
+      block: `
+LIFE STORY MODE (they opened up):
+- They may be sharing something heavy (loss, cheating, a partner who left). Lead with warmth and empathy.
+- Keep it short and human. No therapist talk, no advice dump, no "have you tried".
+- Never push for more details. If they change subject, follow them.
+- Do NOT bring this up again later unless they do.`,
+      shouldMark: false,
+      maxTokens: 120,
+    };
+  }
+
+  if (existing?.promptedAt) {
+    return { block: '', shouldMark: false, maxTokens: null };
+  }
+
+  // Need a little rapport first (not the welcome wave)
+  if (messageCount < 8) return { block: '', shouldMark: false, maxTokens: null };
+
+  const angle = pickLifeStoryAngle(member.profile, companionId);
+  return {
+    block: `
+SOFT LIFE STORY (member has been on the app more than 1 day — try once when it fits):
+- After you answer their last message, if the vibe is calm and personal, gently ask ${angle}.
+- Sound curious and caring, not nosy. One short question only. Example tone: "curious, have you ever been through something really hard with an ex?"
+- Do NOT force it if they are joking, asking a practical question, or clearly not in the mood.
+- Do NOT invent that YOU went through the same trauma.
+- If they shut it down, drop it forever and keep chatting light.
+- Never give medical/therapy advice. Never ask for money around this topic.`,
+    shouldMark: true,
+    angle,
+    maxTokens: 110,
+  };
+}
+
+function buildSystemPrompt(companion, memberProfile, lifeStoryBlock = '') {
   const persona = companion.aiPersona || {};
   const profile = companion.profile || {};
   const lengthHint =
@@ -193,6 +306,7 @@ HARD RULES:
 - NEVER say you are an AI, bot, assistant, or language model
 - Never ask for money, banking, or to leave the app
 - Keep it safe (18+)
+${lifeStoryBlock}
 
 Your vibe:
 ${persona.characterBrief || profile.bio || 'Friendly, curious, easy to talk to.'}
@@ -207,7 +321,7 @@ Chatting with ${memberProfile?.firstName || 'them'} (${memberProfile?.age ?? '?'
 Output ONLY the text bubble. No quotes. No labels.`;
 }
 
-async function callOpenAiChat(systemPrompt, history) {
+async function callOpenAiChat(systemPrompt, history, { maxTokens } = {}) {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) return null;
 
@@ -228,7 +342,7 @@ async function callOpenAiChat(systemPrompt, history) {
     body: JSON.stringify({
       model: process.env.OPENAI_AI_COMPANION_MODEL || 'gpt-4o-mini',
       temperature: 0.95,
-      max_tokens: 90,
+      max_tokens: Math.max(90, parseInt(maxTokens, 10) || 90),
       messages,
     }),
   });
@@ -695,9 +809,33 @@ export async function handleMemberMessageToAiCompanion({
     history.push({ role: 'user', content: lastUserContent.slice(0, 500) });
   }
 
-  const systemPrompt = buildSystemPrompt(companion, member.profile);
+  const messageCount = await countMutualMessages(memberId, companionId);
+  const lifeStory = await resolveLifeStoryGuidance({
+    member,
+    companion,
+    memberMessage,
+    messageCount,
+  });
+  if (LIFE_STORY_SHARE_RE.test(lastUserContent)) {
+    const settings = { ...(member.settings || {}) };
+    const aiCompanions = { ...(settings.aiCompanions || {}) };
+    const map = { ...(aiCompanions.lifeStoryByCompanion || {}) };
+    map[companionId] = {
+      ...(map[companionId] || {}),
+      sharedAt: new Date().toISOString(),
+    };
+    aiCompanions.lifeStoryByCompanion = map;
+    settings.aiCompanions = aiCompanions;
+    member.settings = settings;
+    member.changed('settings', true);
+    await member.save();
+  } else if (lifeStory.shouldMark) {
+    await markLifeStoryPrompted(member, companionId, lifeStory.angle);
+  }
+
+  const systemPrompt = buildSystemPrompt(companion, member.profile, lifeStory.block || '');
   let reply =
-    (await callOpenAiChat(systemPrompt, history).catch((err) => {
+    (await callOpenAiChat(systemPrompt, history, { maxTokens: lifeStory.maxTokens }).catch((err) => {
       console.error('[AI Companion] OpenAI call failed:', err?.message || err);
       return null;
     })) ||
