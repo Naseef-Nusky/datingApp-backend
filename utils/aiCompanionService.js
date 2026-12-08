@@ -17,6 +17,33 @@ const CALL_REQUEST_PATTERNS =
 const STOP_GIFT_PATTERNS =
   /\b(stop\s*(sending\s*)?(gift|present)s?|no\s*more\s*gifts?|don'?t\s*(want\s*)?gift\s*suggestions?)\b/i;
 
+/** In-person meet / date asks — never agree; steer to chatting first. */
+const MEET_REQUEST_PATTERNS =
+  /\b(meet\s*up|meet\s*(me|up|tomorrow|today|soon|this\s*week|next\s*week)|let'?s\s*meet|wanna\s*meet|want\s*to\s*meet|can\s*we\s*meet|we\s*should\s*meet|go\s*on\s*a\s*date|take\s*you\s*out|hang\s*out\s*in\s*person|see\s*you\s*in\s*person|coffee\s*date|dinner\s*date|come\s*over|come\s*see\s*me|visit\s*me|go\s*out\s*(with\s*me|together)|real\s*life\s*meet|grab\s*(a\s*)?(coffee|drink|dinner|lunch)|in\s*person)\b/i|
+  /\b(coffee|dinner|drinks|lunch|date|hang\s*out)\b.{0,40}\b(tomorrow|tonight|today|this\s*week|weekend|with\s*me)\b/i|
+  /\b(tomorrow|tonight|this\s*week|weekend)\b.{0,40}\b(coffee|dinner|drinks|lunch|date|meet|hang\s*out)\b/i;
+
+function meetFirstReply() {
+  // Fallback only when OpenAI is unavailable — primary path is AI-generated.
+  const replies = [
+    `aw that's sweet, but let's get to know each other first before we go on a date 🙂`,
+    `i'd rather get to know each other first before we meet, that cool?`,
+    `haha slow down a bit, let's get to know each other first before we go on a date`,
+    `i like chatting more first tbh, let's get to know each other before any dates`,
+  ];
+  return replies[Math.floor(Math.random() * replies.length)];
+}
+
+function meetDeferGuidanceBlock() {
+  return `
+MEET / DATE ASK (they want to meet IRL or go on a date):
+- Do NOT agree to meet, set a time, pick a place, or say yes to tomorrow/tonight/this week.
+- Warmly decline and say you want to get to know each other first before going on a date.
+- Keep it casual and unique — vary your wording every time. One short text bubble.
+- Invite them to keep chatting / ask a light follow-up so the convo continues.
+- Never sound like a policy bot or copy a fixed script.`;
+}
+
 function getMemberAiSettings(user) {
   const settings = user?.settings && typeof user.settings === 'object' ? user.settings : {};
   return settings.aiCompanions && typeof settings.aiCompanions === 'object'
@@ -306,6 +333,8 @@ HARD RULES:
 - NEVER say you are an AI, bot, assistant, or language model
 - Never ask for money, banking, or to leave the app
 - Keep it safe (18+)
+- NEVER agree to meet in person, hang out IRL, or go on a date (tonight, tomorrow, this week, or anytime)
+- If they ask to meet / go on a date / hang out in person, politely decline and say you want to get to know each other first before going on a date. Stay warm and open to keep chatting. Do NOT set a meetup time or place.
 ${lifeStoryBlock}
 
 Your vibe:
@@ -372,6 +401,9 @@ function fallbackReply(companion, memberMessage) {
   const interest = interests[0] || 'music';
 
   // React to what they actually said (order matters — specific before generic)
+  if (MEET_REQUEST_PATTERNS.test(msg)) {
+    return meetFirstReply();
+  }
   if (/\b(where.*(from|live)|you from|are you from|which city|hometown|location|which country|what country)\b/.test(msg)) {
     return `I'm in ${city}, ${country}. you?`;
   }
@@ -809,14 +841,17 @@ export async function handleMemberMessageToAiCompanion({
     history.push({ role: 'user', content: lastUserContent.slice(0, 500) });
   }
 
+  const wantsMeet = MEET_REQUEST_PATTERNS.test(memberMessage || '');
   const messageCount = await countMutualMessages(memberId, companionId);
-  const lifeStory = await resolveLifeStoryGuidance({
-    member,
-    companion,
-    memberMessage,
-    messageCount,
-  });
-  if (LIFE_STORY_SHARE_RE.test(lastUserContent)) {
+  const lifeStory = wantsMeet
+    ? { block: '', shouldMark: false, maxTokens: 110 }
+    : await resolveLifeStoryGuidance({
+        member,
+        companion,
+        memberMessage,
+        messageCount,
+      });
+  if (!wantsMeet && LIFE_STORY_SHARE_RE.test(lastUserContent)) {
     const settings = { ...(member.settings || {}) };
     const aiCompanions = { ...(settings.aiCompanions || {}) };
     const map = { ...(aiCompanions.lifeStoryByCompanion || {}) };
@@ -829,24 +864,51 @@ export async function handleMemberMessageToAiCompanion({
     member.settings = settings;
     member.changed('settings', true);
     await member.save();
-  } else if (lifeStory.shouldMark) {
+  } else if (!wantsMeet && lifeStory.shouldMark) {
     await markLifeStoryPrompted(member, companionId, lifeStory.angle);
   }
 
-  const systemPrompt = buildSystemPrompt(companion, member.profile, lifeStory.block || '');
+  const extraBlock = wantsMeet
+    ? meetDeferGuidanceBlock()
+    : lifeStory.block || '';
+  const systemPrompt = buildSystemPrompt(companion, member.profile, extraBlock);
   let reply =
-    (await callOpenAiChat(systemPrompt, history, { maxTokens: lifeStory.maxTokens }).catch((err) => {
+    (await callOpenAiChat(systemPrompt, history, {
+      maxTokens: wantsMeet ? 110 : lifeStory.maxTokens,
+    }).catch((err) => {
       console.error('[AI Companion] OpenAI call failed:', err?.message || err);
       return null;
     })) ||
-    fallbackReply(companion, memberMessage);
+    null;
+
+  // If model still agrees to meet, one stronger AI retry (keep replies generative).
+  const agreedToMeet =
+    wantsMeet &&
+    reply &&
+    /\b(yes|yeah|yep|sure|ok|okay|absolutely|of course|i'?d love to|let'?s do it|see you (then|tomorrow|tonight)|meet (you )?(tomorrow|tonight|there)|i'?m free)\b/i.test(
+      reply
+    ) &&
+    !/\b(get to know|know each other|before we (meet|go|date)|too soon|not yet|slow)\b/i.test(reply);
+
+  if (agreedToMeet) {
+    const retryPrompt = buildSystemPrompt(
+      companion,
+      member.profile,
+      `${meetDeferGuidanceBlock()}
+STRICT RETRY: Your last draft agreed to meet. Rewrite: decline warmly, say get to know each other first before a date. New wording.`
+    );
+    reply =
+      (await callOpenAiChat(retryPrompt, history, { maxTokens: 110 }).catch(() => null)) || reply;
+  }
+
+  if (!reply) reply = wantsMeet ? meetFirstReply() : fallbackReply(companion, memberMessage);
 
   reply = humanizeDatingChat(
     String(reply || '')
       .replace(/^["']|["']$/g, '')
       .trim()
   );
-  if (!reply) reply = fallbackReply(companion, memberMessage);
+  if (!reply) reply = wantsMeet ? meetFirstReply() : fallbackReply(companion, memberMessage);
 
   const outbound = await createCompanionOutboundMessage({
     companionId,
