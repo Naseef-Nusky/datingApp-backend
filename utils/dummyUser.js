@@ -42,7 +42,9 @@ export function onlyDummyUsersEmailWhere() {
  */
 export async function markDummyProfilesOffline(User, Profile) {
   const dummyUsers = await User.findAll({
-    where: onlyDummyUsersEmailWhere(),
+    where: {
+      [Op.and]: [onlyDummyUsersEmailWhere(), { isAiCompanion: { [Op.not]: true } }],
+    },
     attributes: ['id'],
   });
   const ids = dummyUsers.map((u) => u.id);

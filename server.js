@@ -947,18 +947,20 @@ io.on('connection', (socket) => {
       console.log(`👋 User ${userId} disconnected (socket: ${socket.id})`);
       socketUserMap.delete(socket.id);
       try {
-        const u = await User.findByPk(userId, { attributes: ['userType'] });
+        const u = await User.findByPk(userId, { attributes: ['userType', 'isAiCompanion'] });
         if (u && (u.userType === 'streamer' || u.userType === 'talent')) {
           await closeActiveSessionsForStreamer(userId);
         }
+        // AI companions stay online/offline only via CRM — never auto-offline on disconnect
+        if (!u?.isAiCompanion) {
+          await Profile.update(
+            { isOnline: false, lastSeen: new Date() },
+            { where: { userId } }
+          );
+        }
       } catch (engErr) {
-        console.error('Disconnect: close engagement sessions error', engErr.message);
+        console.error('Disconnect: offline/engagement error', engErr.message);
       }
-      // Set offline + last_seen (same for real and dummy users after logout/disconnect)
-      Profile.update(
-        { isOnline: false, lastSeen: new Date() },
-        { where: { userId } }
-      ).catch((err) => console.error('Disconnect: update profile offline error', err.message));
     } else {
       console.log('👋 User disconnected:', socket.id);
     }
