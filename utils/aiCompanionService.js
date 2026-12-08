@@ -18,10 +18,16 @@ const STOP_GIFT_PATTERNS =
   /\b(stop\s*(sending\s*)?(gift|present)s?|no\s*more\s*gifts?|don'?t\s*(want\s*)?gift\s*suggestions?)\b/i;
 
 /** In-person meet / date asks — never agree; steer to chatting first. */
-const MEET_REQUEST_PATTERNS =
-  /\b(meet\s*up|meet\s*(me|up|tomorrow|today|soon|this\s*week|next\s*week)|let'?s\s*meet|wanna\s*meet|want\s*to\s*meet|can\s*we\s*meet|we\s*should\s*meet|go\s*on\s*a\s*date|take\s*you\s*out|hang\s*out\s*in\s*person|see\s*you\s*in\s*person|coffee\s*date|dinner\s*date|come\s*over|come\s*see\s*me|visit\s*me|go\s*out\s*(with\s*me|together)|real\s*life\s*meet|grab\s*(a\s*)?(coffee|drink|dinner|lunch)|in\s*person)\b/i|
-  /\b(coffee|dinner|drinks|lunch|date|hang\s*out)\b.{0,40}\b(tomorrow|tonight|today|this\s*week|weekend|with\s*me)\b/i|
-  /\b(tomorrow|tonight|this\s*week|weekend)\b.{0,40}\b(coffee|dinner|drinks|lunch|date|meet|hang\s*out)\b/i;
+const MEET_REQUEST_PATTERNS = [
+  /\b(meet\s*up|meet\s*(me|up|tomorrow|today|soon|this\s*week|next\s*week)|let'?s\s*meet|wanna\s*meet|want\s*to\s*meet|can\s*we\s*meet|we\s*should\s*meet|go\s*on\s*a\s*date|take\s*you\s*out|hang\s*out\s*in\s*person|see\s*you\s*in\s*person|coffee\s*date|dinner\s*date|come\s*over|come\s*see\s*me|visit\s*me|go\s*out\s*(with\s*me|together)|real\s*life\s*meet|grab\s*(a\s*)?(coffee|drink|dinner|lunch)|in\s*person)\b/i,
+  /\b(coffee|dinner|drinks|lunch|date|hang\s*out)\b.{0,40}\b(tomorrow|tonight|today|this\s*week|weekend|with\s*me)\b/i,
+  /\b(tomorrow|tonight|this\s*week|weekend)\b.{0,40}\b(coffee|dinner|drinks|lunch|date|meet|hang\s*out)\b/i,
+];
+
+function isMeetRequest(text) {
+  const msg = String(text || '');
+  return MEET_REQUEST_PATTERNS.some((re) => re.test(msg));
+}
 
 function meetFirstReply() {
   // Fallback only when OpenAI is unavailable — primary path is AI-generated.
@@ -401,7 +407,7 @@ function fallbackReply(companion, memberMessage) {
   const interest = interests[0] || 'music';
 
   // React to what they actually said (order matters — specific before generic)
-  if (MEET_REQUEST_PATTERNS.test(msg)) {
+  if (isMeetRequest(msg)) {
     return meetFirstReply();
   }
   if (/\b(where.*(from|live)|you from|are you from|which city|hometown|location|which country|what country)\b/.test(msg)) {
@@ -841,31 +847,37 @@ export async function handleMemberMessageToAiCompanion({
     history.push({ role: 'user', content: lastUserContent.slice(0, 500) });
   }
 
-  const wantsMeet = MEET_REQUEST_PATTERNS.test(memberMessage || '');
-  const messageCount = await countMutualMessages(memberId, companionId);
-  const lifeStory = wantsMeet
-    ? { block: '', shouldMark: false, maxTokens: 110 }
-    : await resolveLifeStoryGuidance({
-        member,
-        companion,
-        memberMessage,
-        messageCount,
-      });
-  if (!wantsMeet && LIFE_STORY_SHARE_RE.test(lastUserContent)) {
-    const settings = { ...(member.settings || {}) };
-    const aiCompanions = { ...(settings.aiCompanions || {}) };
-    const map = { ...(aiCompanions.lifeStoryByCompanion || {}) };
-    map[companionId] = {
-      ...(map[companionId] || {}),
-      sharedAt: new Date().toISOString(),
-    };
-    aiCompanions.lifeStoryByCompanion = map;
-    settings.aiCompanions = aiCompanions;
-    member.settings = settings;
-    member.changed('settings', true);
-    await member.save();
-  } else if (!wantsMeet && lifeStory.shouldMark) {
-    await markLifeStoryPrompted(member, companionId, lifeStory.angle);
+  const wantsMeet = isMeetRequest(memberMessage);
+  let lifeStory = { block: '', shouldMark: false, maxTokens: null };
+  try {
+    const messageCount = await countMutualMessages(memberId, companionId);
+    lifeStory = wantsMeet
+      ? { block: '', shouldMark: false, maxTokens: 110 }
+      : await resolveLifeStoryGuidance({
+          member,
+          companion,
+          memberMessage,
+          messageCount,
+        });
+    if (!wantsMeet && LIFE_STORY_SHARE_RE.test(lastUserContent)) {
+      const settings = { ...(member.settings || {}) };
+      const aiCompanions = { ...(settings.aiCompanions || {}) };
+      const map = { ...(aiCompanions.lifeStoryByCompanion || {}) };
+      map[companionId] = {
+        ...(map[companionId] || {}),
+        sharedAt: new Date().toISOString(),
+      };
+      aiCompanions.lifeStoryByCompanion = map;
+      settings.aiCompanions = aiCompanions;
+      member.settings = settings;
+      member.changed('settings', true);
+      await member.save();
+    } else if (!wantsMeet && lifeStory.shouldMark) {
+      await markLifeStoryPrompted(member, companionId, lifeStory.angle);
+    }
+  } catch (lifeStoryErr) {
+    console.error('[AI Companion] life-story prep skipped:', lifeStoryErr?.message || lifeStoryErr);
+    if (wantsMeet) lifeStory = { block: '', shouldMark: false, maxTokens: 110 };
   }
 
   const extraBlock = wantsMeet
