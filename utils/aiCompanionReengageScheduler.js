@@ -2,7 +2,10 @@ import cron from 'node-cron';
 import { Op } from 'sequelize';
 import { User, Profile, Message } from '../models/index.js';
 import { getSiteSettings } from './siteSettings.js';
-import { sendReengageMessageToMember } from './aiCompanionService.js';
+import {
+  sendReengageMessageToMember,
+  sendWelcomeFollowUpsIfNoReply,
+} from './aiCompanionService.js';
 
 let ioRef = null;
 
@@ -137,7 +140,63 @@ export async function runAiCompanionReengageTick() {
 }
 
 /**
+ * New signups who got welcome AI messages but never replied — durable follow-up
+ * (covers cases where in-process setTimeout was lost on restart).
+ */
+export async function runWelcomeFollowUpTick() {
+  const site = await getSiteSettings();
+  if (site.enableAiCompanions === false || site.aiCompanionWelcomeFollowUpEnabled === false) {
+    return { sent: 0, skipped: true };
+  }
+
+  const followDelayMin = Math.max(5, Number(site.aiCompanionWelcomeFollowUpDelayMinutes) || 25);
+  const signupSince = new Date(Date.now() - 48 * 60 * 60 * 1000); // last 48h signups
+  const welcomeSettledBefore = new Date(Date.now() - followDelayMin * 60 * 1000);
+
+  const candidates = await User.findAll({
+    where: {
+      userType: 'regular',
+      isActive: true,
+      isAiCompanion: { [Op.or]: [false, null] },
+      registrationComplete: true,
+      createdAt: { [Op.gte]: signupSince, [Op.lte]: welcomeSettledBefore },
+    },
+    attributes: ['id', 'settings', 'createdAt'],
+    order: [['createdAt', 'ASC']],
+    limit: 60,
+  });
+
+  let membersReached = 0;
+  let sent = 0;
+  for (const member of candidates) {
+    const aiSettings =
+      member.settings?.aiCompanions && typeof member.settings.aiCompanions === 'object'
+        ? member.settings.aiCompanions
+        : {};
+    if (aiSettings.welcomeFollowUpAt || aiSettings.reengageOptOut === true) continue;
+
+    try {
+      const out = await sendWelcomeFollowUpsIfNoReply(member.id, { io: ioRef });
+      if (out?.sent > 0) {
+        membersReached += 1;
+        sent += out.sent;
+      }
+    } catch (err) {
+      console.error(`[AI welcome follow-up] member ${member.id}:`, err.message);
+    }
+  }
+
+  if (sent > 0) {
+    console.log(
+      `✅ AI welcome follow-ups: ${sent} msg(s) to ${membersReached} silent new member(s)`
+    );
+  }
+  return { sent, membersReached, considered: candidates.length };
+}
+
+/**
  * Cron: every 3 hours — random AI chats to members 2+ days after signup (traffic).
+ * Also every 20 min — no-reply follow-ups for fresh signups.
  */
 export function startAiCompanionReengageScheduler() {
   const expr = process.env.AI_COMPANION_REENGAGE_CRON || '25 */3 * * *';
@@ -146,5 +205,14 @@ export function startAiCompanionReengageScheduler() {
       console.error('[AI reengage] tick failed:', err.message)
     );
   });
+
+  const followExpr = process.env.AI_COMPANION_WELCOME_FOLLOWUP_CRON || '7,27,47 * * * *';
+  cron.schedule(followExpr, () => {
+    runWelcomeFollowUpTick().catch((err) =>
+      console.error('[AI welcome follow-up] tick failed:', err.message)
+    );
+  });
+
   console.log(`✅ AI companion re-engage scheduler started (${expr})`);
+  console.log(`✅ AI welcome no-reply follow-up scheduler started (${followExpr})`);
 }

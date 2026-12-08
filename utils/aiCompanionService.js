@@ -1168,6 +1168,7 @@ export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
 /**
  * Schedule staggered welcome messages in three waves (default 10 total):
  * 3 within 1 min → 4 within next 2 min → 3 within next 3 min.
+ * If the new member stays silent, schedule a second wave of different follow-ups.
  */
 export async function scheduleWelcomeFromMatchingCompanions(newUserId, io = null) {
   const site = await getSiteSettings();
@@ -1206,7 +1207,171 @@ export async function scheduleWelcomeFromMatchingCompanions(newUserId, io = null
     }, delayMs);
   });
 
+  // No-reply follow-ups: only if they never message back after the welcome waves.
+  if (site.aiCompanionWelcomeFollowUpEnabled !== false) {
+    const lastWelcomeMs = delaysMs.length ? Math.max(...delaysMs) : 0;
+    const followDelayMin = Math.max(
+      5,
+      Number(site.aiCompanionWelcomeFollowUpDelayMinutes) || 25
+    );
+    const followAfterMs = lastWelcomeMs + followDelayMin * 60 * 1000;
+    const companionIds = chosen.map((c) => c.id);
+    setTimeout(() => {
+      sendWelcomeFollowUpsIfNoReply(newUserId, {
+        io,
+        companionIds,
+      }).catch((err) =>
+        console.error('[AI Companion] welcome follow-up error:', err.message)
+      );
+    }, followAfterMs);
+  }
+
   return { scheduled: chosen.length, delaysMs };
+}
+
+async function memberHasSentAnyChat(memberId) {
+  const n = await Message.count({
+    where: { sender: memberId, isDeleted: false },
+  });
+  return n > 0;
+}
+
+/** Distinct second-touch copy when a new signup ignores the first welcome. */
+export function buildWelcomeFollowUpMessage(companion, variantIndex = 0) {
+  const name = companion.profile?.firstName || 'hey';
+  const humour = String(companion.aiPersona?.humourStyle || 'warm').toLowerCase();
+  const hook = interestHook(companion);
+  const pools = {
+    dry: [
+      () => `${name} again. still around, or did i miss you?`,
+      () => `hi — ${name}. just circling back since chat went quiet.`,
+      () => `${name} here. one more hello if you're free.`,
+    ],
+    witty: [
+      () => `plot twist: ${name} again. this bubble lonely without you — say hi?`,
+      () => `${name} checking in. did my first msg get lost in the void?`,
+      () => `hey, ${name} back. i'll keep it short — still up for a chat?`,
+    ],
+    flirty: [
+      () => `hey again${' 😉'} ${name} here. didn't want to leave you hanging.`,
+      () => `${name} sneaking back in. free to say hi when you are?`,
+      () => `missed your reply — ${name} again. how's your day looking now?`,
+    ],
+    playful: [
+      () => `knock knock${' 😄'} ${name} again. you there?`,
+      () => `hey hey — ${name} following up. don't leave me on read forever lol`,
+      () => `${name} popping back. got a sec to chat?`,
+    ],
+    warm: [
+      () => `hi again, it's ${name} 🙂 just following up — how are you?`,
+      () => `hey from ${name}. thought i'd try once more in case you were busy.`,
+      () => `${name} here again. would love to hear from you when you're free.`,
+    ],
+    caring: [
+      () => `hi again, ${name} here. no pressure — just checking you got my hello.`,
+      () => `${name} gently following up. hope your day's going okay.`,
+      () => `hey love, ${name} again. here if you want a friendly chat.`,
+    ],
+  };
+  const pool = pools[humour] || pools.warm;
+  let msg = pool[Math.abs(variantIndex) % pool.length]();
+  if (hook && Math.random() > 0.5) {
+    msg = `${msg.replace(/\?$/, '')} — into ${hook} at all?`;
+  }
+  return msg.trim();
+}
+
+/**
+ * If the new member never replied after welcome bots, each (or a capped set of)
+ * companions that already messaged them sends a *different* follow-up.
+ */
+export async function sendWelcomeFollowUpsIfNoReply(
+  memberId,
+  { io = null, companionIds = null } = {}
+) {
+  const site = await getSiteSettings();
+  if (site.enableAiCompanions === false || site.aiCompanionWelcomeFollowUpEnabled === false) {
+    return { sent: 0, skipped: true };
+  }
+
+  const member = await User.findByPk(memberId, {
+    attributes: ['id', 'userType', 'settings', 'isActive'],
+  });
+  if (!member || member.userType !== 'regular' || !member.isActive) {
+    return { sent: 0, skipped: true };
+  }
+
+  const aiSettings = getMemberAiSettings(member);
+  if (aiSettings.welcomeFollowUpAt || aiSettings.reengageOptOut === true) {
+    return { sent: 0, skipped: true, reason: 'already_followed_up_or_opt_out' };
+  }
+
+  if (await memberHasSentAnyChat(memberId)) {
+    return { sent: 0, skipped: true, reason: 'member_replied' };
+  }
+
+  let ids = Array.isArray(companionIds) ? companionIds.filter(Boolean) : [];
+  if (!ids.length) {
+    const inbound = await Message.findAll({
+      where: { receiver: memberId, isDeleted: false },
+      attributes: ['sender'],
+      raw: true,
+      limit: 200,
+    });
+    ids = [...new Set(inbound.map((r) => r.sender).filter(Boolean))];
+  }
+  if (!ids.length) return { sent: 0, skipped: true, reason: 'no_prior_welcome' };
+
+  const maxFollow = Math.max(1, Math.min(10, Number(site.aiCompanionWelcomeFollowUpMax) || 6));
+  const companions = await User.findAll({
+    where: {
+      id: { [Op.in]: ids },
+      isAiCompanion: true,
+      isActive: true,
+    },
+    include: [
+      { model: AiCompanionPersona, as: 'aiPersona', required: false },
+      { model: Profile, as: 'profile', required: true },
+    ],
+  });
+
+  const active = companions
+    .filter((c) => c.aiPersona?.isActive !== false)
+    .sort(() => Math.random() - 0.5)
+    .slice(0, maxFollow);
+
+  if (!active.length) return { sent: 0, skipped: true };
+
+  const results = [];
+  for (let i = 0; i < active.length; i += 1) {
+    const companion = active[i];
+    if (i > 0) {
+      // Stagger so the inbox feels natural (15–40s between follow-ups)
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 15_000 + Math.floor(Math.random() * 25_000)));
+    }
+    const content = buildWelcomeFollowUpMessage(companion, i + Math.floor(Math.random() * 3));
+    // eslint-disable-next-line no-await-in-loop
+    const out = await createCompanionOutboundMessage({
+      companionId: companion.id,
+      memberId,
+      content,
+      io,
+    });
+    results.push(out);
+  }
+
+  const settings = { ...(member.settings || {}) };
+  settings.aiCompanions = {
+    ...(settings.aiCompanions || {}),
+    welcomeFollowUpAt: new Date().toISOString(),
+    welcomeFollowUpCount: results.filter((r) => r?.message).length,
+  };
+  member.settings = settings;
+  member.changed('settings', true);
+  await member.save();
+
+  return { sent: results.filter((r) => r?.message).length, results };
 }
 
 /** Soft check-in copy for inactive members (re-engagement). */

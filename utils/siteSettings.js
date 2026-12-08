@@ -26,6 +26,15 @@ export const DEFAULT_SITE_SETTINGS = {
   /** Third wave: msgs within next window (default 3 within next 3 min). */
   aiCompanionWelcomeWave3Count: 3,
   aiCompanionWelcomeWave3WindowMinutes: 3,
+  /**
+   * If a new signup never replies to welcome bots, send a second wave of
+   * different follow-up messages to boost engagement.
+   */
+  aiCompanionWelcomeFollowUpEnabled: true,
+  /** Minutes after the last welcome wave before follow-ups (if still silent). */
+  aiCompanionWelcomeFollowUpDelayMinutes: 25,
+  /** Max different AI companions that may send a no-reply follow-up. */
+  aiCompanionWelcomeFollowUpMax: 6,
   /** After signup, keep sending random AI chats for traffic (members 2+ days old). */
   aiCompanionReengageEnabled: true,
   /** Only target accounts at least this many days old (welcome wave owns day 0–1). */
