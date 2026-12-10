@@ -60,6 +60,103 @@ const getChatMessageCost = async () => {
   }
 };
 
+const CHAT_MEDIA_TYPES = new Set(['image', 'photo', 'video', 'voice', 'audio']);
+
+function isChatMediaType(type) {
+  return CHAT_MEDIA_TYPES.has(String(type || '').toLowerCase());
+}
+
+function normalizeChatMediaType(type) {
+  const t = String(type || '').toLowerCase();
+  if (t === 'photo') return 'image';
+  if (t === 'audio') return 'voice';
+  return t;
+}
+
+function chatMediaUnlockDesc(messageId) {
+  return `chat_media:${messageId}`;
+}
+
+function getChatMediaViewCost(messageType, creditSettings) {
+  const t = normalizeChatMediaType(messageType);
+  if (t === 'voice') return creditSettings.voiceMessageCredits ?? 10;
+  if (t === 'video') return creditSettings.videoViewCredits ?? creditSettings.photoViewCredits ?? 15;
+  return creditSettings.photoViewCredits ?? 15;
+}
+
+function toPlainMessage(m) {
+  if (!m) return m;
+  if (typeof m.toJSON === 'function') return m.toJSON();
+  if (typeof m.get === 'function') return m.get({ plain: true });
+  return { ...m };
+}
+
+/** Mask chat media URLs for the viewer until unlocked (same model as email attachments). */
+async function maskChatMessagesForViewer(messages, viewer) {
+  const viewerId = viewer?.id;
+  if (!viewerId || !Array.isArray(messages) || !messages.length) {
+    return (messages || []).map((m) => {
+      const json = toPlainMessage(m);
+      if (isChatMediaType(json.messageType || json.message_type)) {
+        return { ...json, mediaLocked: false };
+      }
+      return json;
+    });
+  }
+
+  const isStreamer = viewer.userType === 'streamer' || viewer.userType === 'talent';
+  const lockedCandidates = [];
+
+  for (const m of messages) {
+    const json = toPlainMessage(m);
+    const type = normalizeChatMediaType(json.messageType || json.message_type);
+    if (!isChatMediaType(type)) continue;
+    if (String(json.sender) === String(viewerId)) continue;
+    if (String(json.receiver) !== String(viewerId)) continue;
+    lockedCandidates.push(json);
+  }
+
+  let unlockedSet = new Set();
+  if (!isStreamer && lockedCandidates.length) {
+    const unlocks = await CreditTransaction.findAll({
+      where: {
+        userId: viewerId,
+        relatedTo: 'other',
+        description: { [Op.in]: lockedCandidates.map((m) => chatMediaUnlockDesc(m.id)) },
+      },
+      attributes: ['description'],
+    });
+    unlockedSet = new Set(unlocks.map((u) => u.description));
+  }
+
+  return messages.map((m) => {
+    const json = toPlainMessage(m);
+    const type = normalizeChatMediaType(json.messageType || json.message_type);
+    if (!isChatMediaType(type)) return json;
+
+    if (String(json.sender) === String(viewerId) || isStreamer) {
+      return { ...json, mediaLocked: false };
+    }
+    if (String(json.receiver) !== String(viewerId)) {
+      return { ...json, mediaLocked: false };
+    }
+
+    const unlocked = unlockedSet.has(chatMediaUnlockDesc(json.id));
+    if (unlocked) {
+      return { ...json, mediaLocked: false };
+    }
+
+    const keepPreview = type === 'image';
+    const previewUrl = keepPreview ? (json.mediaUrl || json.media_url || null) : null;
+    return {
+      ...json,
+      mediaUrl: previewUrl,
+      media_url: previewUrl,
+      mediaLocked: true,
+    };
+  });
+}
+
 /** Create or refresh a pending chat request (email, mingle, manual invite). */
 async function upsertPendingChatRequest({
   senderId,
@@ -414,8 +511,17 @@ router.post('/', protect, async (req, res) => {
     // Update chat's last message and timestamp (if chat exists)
     if (chat && chat.id) {
       try {
+        const contentTrimmed = typeof content === 'string' ? content.trim() : '';
+        let lastMessagePreview = contentTrimmed;
+        if (!lastMessagePreview) {
+          const mt = String(effectiveType || messageType || '').toLowerCase();
+          if (mt === 'video') lastMessagePreview = '🎥 Video';
+          else if (mt === 'voice' || mt === 'audio') lastMessagePreview = '🎤 Voice message';
+          else if (mt === 'image' || mt === 'photo' || mediaUrl) lastMessagePreview = '📷 Photo';
+          else if (mt === 'email') lastMessagePreview = '✉ Email';
+        }
         await chat.update({
-          lastMessage: content,
+          lastMessage: lastMessagePreview,
           lastMessageAt: new Date(),
         });
 
@@ -453,12 +559,23 @@ router.post('/', protect, async (req, res) => {
     if (req.io) {
       try {
         const receiverIdStr = String(receiverId);
+        const emitType = normalizeChatMediaType(effectiveType || messageType);
+        let emitMediaUrl = mediaUrl || null;
+        let mediaLocked = false;
+        // Receiver pays to view chat media (same as email attachments)
+        if (isChatMediaType(emitType) && emitMediaUrl) {
+          mediaLocked = true;
+          // Keep image URL for blurred preview; strip video/voice until unlocked
+          if (emitType !== 'image') emitMediaUrl = null;
+        }
         req.io.to(`user-${receiverIdStr}`).emit('new-message', {
           messageId: message.id,
           senderId: req.user.id,
           receiverId: receiverId,
           content: content,
-          messageType: messageType,
+          mediaUrl: emitMediaUrl,
+          mediaLocked,
+          messageType: effectiveType || messageType,
           chatId: chat?.id || null,
           createdAt: message.createdAt,
         });
@@ -691,11 +808,108 @@ router.get('/', protect, async (req, res) => {
     }
 
     console.log(`✅ Returning ${messages.length} messages for user ${req.user.id}`);
-    res.json(messages);
+    const masked = await maskChatMessagesForViewer(messages, req.user);
+    res.json(masked);
   } catch (error) {
     console.error('Get messages error:', error);
     console.error('Error stack:', error.stack);
     res.status(500).json({ message: 'Server error', error: error.message });
+  }
+});
+
+// @route   POST /api/messages/:messageId/unlock-media
+// @desc    Unlock a chat media message (photo/video/voice); deduct credits and return URL
+// @access  Private
+router.post('/:messageId/unlock-media', protect, async (req, res) => {
+  try {
+    const { messageId } = req.params;
+    const message = await Message.findByPk(messageId);
+    if (!message) {
+      return res.status(404).json({ message: 'Message not found' });
+    }
+
+    if (String(message.receiver) !== String(req.user.id)) {
+      return res.status(403).json({ message: 'Only the receiver can unlock this media' });
+    }
+
+    const mediaType = normalizeChatMediaType(message.messageType);
+    if (!isChatMediaType(mediaType) || !message.mediaUrl) {
+      return res.status(400).json({ message: 'Message has no unlockable media' });
+    }
+
+    // Sender always has access; streamers/talent view free
+    const isStreamer = req.user.userType === 'streamer' || req.user.userType === 'talent';
+    if (String(message.sender) === String(req.user.id) || isStreamer) {
+      return res.json({
+        url: message.mediaUrl,
+        messageType: mediaType,
+        alreadyUnlocked: true,
+        creditsUsed: 0,
+      });
+    }
+
+    const desc = chatMediaUnlockDesc(message.id);
+    const existing = await CreditTransaction.findOne({
+      where: {
+        userId: req.user.id,
+        relatedTo: 'other',
+        description: desc,
+      },
+    });
+    if (existing) {
+      return res.json({
+        url: message.mediaUrl,
+        messageType: mediaType,
+        alreadyUnlocked: true,
+        creditsUsed: 0,
+      });
+    }
+
+    const creditSettings = await getCreditSettings();
+    const cost = getChatMediaViewCost(mediaType, creditSettings);
+    if (cost <= 0) {
+      return res.json({
+        url: message.mediaUrl,
+        messageType: mediaType,
+        alreadyUnlocked: false,
+        creditsUsed: 0,
+      });
+    }
+
+    const user = await User.findByPk(req.user.id, { attributes: ['id', 'credits'] });
+    if (!user) return res.status(401).json({ message: 'User not found' });
+    const balance = user.credits ?? 0;
+    if (balance < cost) {
+      return res.status(400).json({
+        code: 'INSUFFICIENT_CREDITS',
+        message: 'Insufficient credits',
+        required: cost,
+        balance,
+      });
+    }
+
+    await user.decrement('credits', { by: cost });
+    await CreditTransaction.create({
+      userId: req.user.id,
+      type: 'usage',
+      amount: -cost,
+      description: desc,
+      relatedTo: 'other',
+      relatedId: message.id,
+    });
+    await updateUserSpendAndVip(req.user.id, cost);
+
+    const senderAfter = await User.findByPk(req.user.id, { attributes: ['credits'] });
+    res.json({
+      url: message.mediaUrl,
+      messageType: mediaType,
+      alreadyUnlocked: false,
+      creditsUsed: cost,
+      senderCreditsBalance: senderAfter?.credits ?? null,
+    });
+  } catch (error) {
+    console.error('Unlock chat media error:', error);
+    res.status(500).json({ message: 'Server error' });
   }
 });
 
