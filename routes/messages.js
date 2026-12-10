@@ -21,7 +21,6 @@ import {
   checkCanSendChat,
   checkCanSendEmail,
   shouldLockReceivedChat,
-  maskChatTextForBlur,
 } from '../utils/callAccess.js';
 import { updateUserSpendAndVip } from '../utils/vip.js';
 import { checkFreeToFreeRestriction } from '../utils/userCompliance.js';
@@ -157,16 +156,13 @@ async function maskChatMessagesForViewer(messages, viewer) {
       }
     }
 
-    // Own / non-media messages
+    // Own / non-media messages — keep real text; clients CSS-blur when contentLocked
     if (!isChatMediaType(type)) {
       if (!contentLocked) {
         return { ...json, contentLocked: false, mediaLocked: false };
       }
-      const original = json.content || json.message_text || '';
       return {
         ...json,
-        content: maskChatTextForBlur(original),
-        message_text: maskChatTextForBlur(original),
         contentLocked: true,
         mediaLocked: false,
         receivedChatLocked: true,
@@ -619,11 +615,10 @@ router.post('/', protect, async (req, res) => {
         let mediaLocked = false;
         let emitContent = content;
         let contentLocked = false;
-        // Free users: blur inbound (client also reloads from API which applies first-message tease)
+        // Free users: mark inbound locked (client blurs real text; API reload applies first-msg tease)
         const lockForReceiver = await shouldLockReceivedChat(receiverId);
         if (lockForReceiver) {
           contentLocked = true;
-          emitContent = maskChatTextForBlur(content);
           if (isChatMediaType(emitType) && emitMediaUrl) {
             mediaLocked = true;
             if (emitType !== 'image') emitMediaUrl = null;
@@ -1207,6 +1202,7 @@ router.get('/conversations', protect, async (req, res) => {
 
           return {
             userId: otherUser.id,
+            chatId: chat.id,
             user: {
               id: otherUser.id,
               email: otherUser.email,
@@ -1231,6 +1227,51 @@ router.get('/conversations', protect, async (req, res) => {
         conversations.forEach((c) => {
           delete c.otherUserRole;
         });
+      }
+
+      // Free users: mark inbound last-message previews as locked (sidebar blurs them)
+      const lockReceived = !isStreamer && (await shouldLockReceivedChat(req.user));
+      if (lockReceived) {
+        conversations = await Promise.all(
+          conversations.map(async (c) => {
+            const lm = c.lastMessage;
+            if (!lm) return { ...c, previewLocked: false };
+            const plain = typeof lm.toJSON === 'function' ? lm.toJSON() : lm;
+            const inbound = String(plain.sender) !== String(req.user.id);
+            if (!inbound || !c.chatId && !plain.chatId) {
+              // Still lock any inbound last message when free-user lock is on
+              // (first tease is only in the open chat thread)
+              if (!inbound) return { ...c, lastMessage: plain, previewLocked: false };
+            }
+            if (!inbound) return { ...c, lastMessage: plain, previewLocked: false };
+
+            let inboundCount = 0;
+            const chatIdForCount = plain.chatId || c.chatId;
+            if (chatIdForCount) {
+              inboundCount = await Message.count({
+                where: {
+                  chatId: chatIdForCount,
+                  receiver: req.user.id,
+                  isDeleted: false,
+                },
+              });
+            } else {
+              inboundCount = await Message.count({
+                where: {
+                  sender: c.userId,
+                  receiver: req.user.id,
+                  isDeleted: false,
+                },
+              });
+            }
+            const previewLocked = inboundCount > 1;
+            return {
+              ...c,
+              lastMessage: { ...plain, contentLocked: previewLocked },
+              previewLocked,
+            };
+          })
+        );
       }
 
       return res.json(conversations);

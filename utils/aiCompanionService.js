@@ -10,7 +10,7 @@ import {
 } from '../models/index.js';
 import { getSiteSettings } from './siteSettings.js';
 import { USA_CITIES } from './aiCompanionProfileDefaults.js';
-import { shouldLockReceivedChat, maskChatTextForBlur } from './callAccess.js';
+import { shouldLockReceivedChat } from './callAccess.js';
 
 const CALL_REQUEST_PATTERNS =
   /\b(video\s*call|voice\s*call|call\s*me|facetime|face\s*time|can\s*we\s*call|phone\s*call|wanna\s*call|want\s*to\s*call|ring\s*me)\b/i;
@@ -543,12 +543,11 @@ export async function createCompanionOutboundMessage({
   if (io) {
     const memberStr = String(memberId);
     const lockForMember = await shouldLockReceivedChat(memberId);
-    const emitContent = lockForMember ? maskChatTextForBlur(cleanContent) : cleanContent;
     io.to(`user-${memberStr}`).emit('new-message', {
       messageId: message.id,
       senderId: companionId,
       receiverId: memberId,
-      content: emitContent,
+      content: cleanContent,
       messageType,
       chatId: chat.id,
       createdAt: message.createdAt,
