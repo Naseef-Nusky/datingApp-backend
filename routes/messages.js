@@ -1147,6 +1147,8 @@ router.get('/conversations', protect, async (req, res) => {
             },
             otherUserRole: otherUser.userType,
             lastMessage,
+            chatPreview: chat.lastMessage || null,
+            lastMessageAt: chat.lastMessageAt || lastMessage?.createdAt || lastMessage?.created_at || null,
             unreadCount,
           };
         })
