@@ -15,6 +15,43 @@ export function hasActiveSubscription(user) {
   return new Date(expires) > now;
 }
 
+/**
+ * Free (non-subscribed) users may still send chat messages, but inbound
+ * messages are blurred until they upgrade — CRM: lockReceivedChatForFreeUsers.
+ */
+export async function shouldLockReceivedChat(userOrId) {
+  const user =
+    typeof userOrId === 'object' && userOrId?.id
+      ? userOrId
+      : await User.findByPk(userOrId, {
+          attributes: [
+            'id',
+            'userType',
+            'subscriptionPlan',
+            'subscriptionExpires',
+            'subscriptionEndsAt',
+          ],
+        });
+
+  if (!user) return true;
+  if (user.userType === 'streamer' || user.userType === 'talent') return false;
+
+  try {
+    const settings = await getCreditSettings();
+    if (settings.lockReceivedChatForFreeUsers === false) return false;
+  } catch (_) {
+    /* default lock on */
+  }
+
+  return !hasActiveSubscription(user);
+}
+
+/** Placeholder so blurred bubbles still look like real messages. */
+export function maskChatTextForBlur(text) {
+  const len = Math.max(28, Math.min(String(text || '').length || 40, 140));
+  return '█'.repeat(len);
+}
+
 export function getCallCostPerMinute(settings, callType) {
   const raw =
     callType === 'video' ? settings.videoCallPerMinute : settings.voiceCallPerMinute;
@@ -101,6 +138,9 @@ async function loadUserForAccess(userOrId) {
  * @param {import('../models/User.js').default | string} userOrId
  * @param {{ receiverId?: string, waiveSubscription?: boolean } } [options]
  *        waiveSubscription — e.g. messaging an AI companion (engagement); credits still apply when cost > 0
+ *
+ * Free (non-subscribed) users may send chat for free (0 credits). Inbound replies
+ * are blurred until they upgrade when lockReceivedChatForFreeUsers is on.
  */
 export async function checkCanSendChat(userOrId, options = {}) {
   const user = await loadUserForAccess(userOrId);
@@ -124,12 +164,33 @@ export async function checkCanSendChat(userOrId, options = {}) {
     }
   }
 
+  const settings = await getCreditSettings();
   const costPerMessage = await getChatMessageCost();
-  if (costPerMessage <= 0) {
-    return { allowed: true, costPerMessage: 0, balance: user.credits || 0 };
+  const subscribed = hasActiveSubscription(user);
+  const allowFreeSend = settings.allowFreeUserChatSend !== false;
+
+  // Free users: send without subscription / credit charge (incl. AI); replies stay locked until upgrade
+  if (!subscribed && allowFreeSend) {
+    return {
+      allowed: true,
+      costPerMessage: 0,
+      balance: user.credits || 0,
+      freeTrialSend: true,
+      receivedChatLocked: settings.lockReceivedChatForFreeUsers !== false,
+      subscriptionWaived: waiveSubscription,
+    };
   }
 
-  if (!waiveSubscription && !hasActiveSubscription(user)) {
+  if (costPerMessage <= 0) {
+    return {
+      allowed: true,
+      costPerMessage: 0,
+      balance: user.credits || 0,
+      subscriptionWaived: waiveSubscription,
+    };
+  }
+
+  if (!waiveSubscription && !subscribed) {
     return {
       allowed: false,
       code: 'SUBSCRIPTION_REQUIRED',

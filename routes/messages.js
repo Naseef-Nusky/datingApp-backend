@@ -17,7 +17,12 @@ import { sendEmail as sendSmtpEmail, sendAddedToContactsEmail } from '../utils/e
 import { sendEmail as sendGridEmail, getMessageNotificationTemplate } from '../utils/sendgridService.js';
 import { notifyNewMessage } from '../utils/notificationService.js';
 import { getCreditSettings, getEmailSendCost, getMingleCost } from '../utils/creditSettings.js';
-import { checkCanSendChat, checkCanSendEmail } from '../utils/callAccess.js';
+import {
+  checkCanSendChat,
+  checkCanSendEmail,
+  shouldLockReceivedChat,
+  maskChatTextForBlur,
+} from '../utils/callAccess.js';
 import { updateUserSpendAndVip } from '../utils/vip.js';
 import { checkFreeToFreeRestriction } from '../utils/userCompliance.js';
 import { isDummyUserEmail } from '../utils/dummyUser.js';
@@ -91,20 +96,24 @@ function toPlainMessage(m) {
   return { ...m };
 }
 
-/** Mask chat media URLs for the viewer until unlocked (same model as email attachments). */
+/**
+ * Mask chat media URLs until unlocked, and blur inbound text for free users
+ * (lockReceivedChatForFreeUsers) until they upgrade.
+ */
 async function maskChatMessagesForViewer(messages, viewer) {
   const viewerId = viewer?.id;
   if (!viewerId || !Array.isArray(messages) || !messages.length) {
     return (messages || []).map((m) => {
       const json = toPlainMessage(m);
       if (isChatMediaType(json.messageType || json.message_type)) {
-        return { ...json, mediaLocked: false };
+        return { ...json, mediaLocked: false, contentLocked: false };
       }
-      return json;
+      return { ...json, contentLocked: false };
     });
   }
 
   const isStreamer = viewer.userType === 'streamer' || viewer.userType === 'talent';
+  const lockReceivedText = !isStreamer && (await shouldLockReceivedChat(viewer));
   const lockedCandidates = [];
 
   for (const m of messages) {
@@ -129,21 +138,66 @@ async function maskChatMessagesForViewer(messages, viewer) {
     unlockedSet = new Set(unlocks.map((u) => u.description));
   }
 
+  // First inbound message stays readable as a tease; later inbound msgs blur
+  let firstInboundSeen = false;
+
   return messages.map((m) => {
     const json = toPlainMessage(m);
     const type = normalizeChatMediaType(json.messageType || json.message_type);
-    if (!isChatMediaType(type)) return json;
+    const isInbound = String(json.receiver) === String(viewerId) && String(json.sender) !== String(viewerId);
+    const isOwn = String(json.sender) === String(viewerId);
 
-    if (String(json.sender) === String(viewerId) || isStreamer) {
-      return { ...json, mediaLocked: false };
+    let contentLocked = false;
+    if (lockReceivedText && isInbound) {
+      if (!firstInboundSeen) {
+        firstInboundSeen = true;
+        contentLocked = false;
+      } else {
+        contentLocked = true;
+      }
     }
-    if (String(json.receiver) !== String(viewerId)) {
-      return { ...json, mediaLocked: false };
+
+    // Own / non-media messages
+    if (!isChatMediaType(type)) {
+      if (!contentLocked) {
+        return { ...json, contentLocked: false, mediaLocked: false };
+      }
+      const original = json.content || json.message_text || '';
+      return {
+        ...json,
+        content: maskChatTextForBlur(original),
+        message_text: maskChatTextForBlur(original),
+        contentLocked: true,
+        mediaLocked: false,
+        receivedChatLocked: true,
+      };
+    }
+
+    // Media
+    if (isOwn || isStreamer) {
+      return { ...json, mediaLocked: false, contentLocked: false };
+    }
+    if (!isInbound) {
+      return { ...json, mediaLocked: false, contentLocked: false };
+    }
+
+    // Free-user text lock forces media lock too (upgrade to view)
+    if (contentLocked) {
+      const keepPreview = type === 'image';
+      const previewUrl = keepPreview ? (json.mediaUrl || json.media_url || null) : null;
+      return {
+        ...json,
+        mediaUrl: previewUrl,
+        media_url: previewUrl,
+        mediaLocked: true,
+        contentLocked: true,
+        receivedChatLocked: true,
+      };
     }
 
     const unlocked = unlockedSet.has(chatMediaUnlockDesc(json.id));
     if (unlocked) {
-      return { ...json, mediaLocked: false };
+      return { ...json, mediaLocked: false, contentLocked: false };
     }
 
     const keepPreview = type === 'image';
@@ -153,6 +207,7 @@ async function maskChatMessagesForViewer(messages, viewer) {
       mediaUrl: previewUrl,
       media_url: previewUrl,
       mediaLocked: true,
+      contentLocked: false,
     };
   });
 }
@@ -562,19 +617,31 @@ router.post('/', protect, async (req, res) => {
         const emitType = normalizeChatMediaType(effectiveType || messageType);
         let emitMediaUrl = mediaUrl || null;
         let mediaLocked = false;
-        // Receiver pays to view chat media (same as email attachments)
-        if (isChatMediaType(emitType) && emitMediaUrl) {
+        let emitContent = content;
+        let contentLocked = false;
+        // Free users: blur inbound (client also reloads from API which applies first-message tease)
+        const lockForReceiver = await shouldLockReceivedChat(receiverId);
+        if (lockForReceiver) {
+          contentLocked = true;
+          emitContent = maskChatTextForBlur(content);
+          if (isChatMediaType(emitType) && emitMediaUrl) {
+            mediaLocked = true;
+            if (emitType !== 'image') emitMediaUrl = null;
+          }
+        } else if (isChatMediaType(emitType) && emitMediaUrl) {
+          // Receiver pays to view chat media (same as email attachments)
           mediaLocked = true;
-          // Keep image URL for blurred preview; strip video/voice until unlocked
           if (emitType !== 'image') emitMediaUrl = null;
         }
         req.io.to(`user-${receiverIdStr}`).emit('new-message', {
           messageId: message.id,
           senderId: req.user.id,
           receiverId: receiverId,
-          content: content,
+          content: emitContent,
           mediaUrl: emitMediaUrl,
           mediaLocked,
+          contentLocked,
+          receivedChatLocked: contentLocked,
           messageType: effectiveType || messageType,
           chatId: chat?.id || null,
           createdAt: message.createdAt,

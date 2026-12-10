@@ -178,7 +178,9 @@ router.get('/call-access', protect, async (req, res) => {
 // @access  Private
 router.get('/chat-access', protect, async (req, res) => {
   try {
-    const result = await checkCanSendChat(req.user.id);
+    const result = await checkCanSendChat(req.user.id, {
+      receiverId: req.query.receiverId || undefined,
+    });
     res.json(result);
   } catch (error) {
     console.error('Chat access check error:', error);

@@ -78,6 +78,10 @@ export const DEFAULT_CREDIT_SETTINGS = {
   voiceMessageCredits: 10,
   // Credits required in last 30 days to qualify for or renew VIP (used for all users including existing VIP)
   vipCreditsRequired: 160,
+  // Free (non-subscribed) users can send chat messages at 0 credit cost
+  allowFreeUserChatSend: true,
+  // Free users: inbound chat messages are blurred until they upgrade
+  lockReceivedChatForFreeUsers: true,
   // One-time refill credit packs for refill popup
   refillPacks: DEFAULT_REFILL_PACKS,
   ...DEFAULT_SUBSCRIPTION_MODAL,

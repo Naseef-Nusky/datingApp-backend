@@ -3032,6 +3032,12 @@ router.put(
       if (req.body.vipCreditsRequired != null) {
         partial.vipCreditsRequired = Math.max(1, parseInt(req.body.vipCreditsRequired, 10) || 160);
       }
+      if (req.body.allowFreeUserChatSend != null) {
+        partial.allowFreeUserChatSend = Boolean(req.body.allowFreeUserChatSend);
+      }
+      if (req.body.lockReceivedChatForFreeUsers != null) {
+        partial.lockReceivedChatForFreeUsers = Boolean(req.body.lockReceivedChatForFreeUsers);
+      }
       // Subscription modal (Upgrade modal) – editable from CRM
       if (req.body.subscriptionModalTitle != null) partial.subscriptionModalTitle = String(req.body.subscriptionModalTitle);
       if (req.body.subscriptionStep1Title != null) partial.subscriptionStep1Title = String(req.body.subscriptionStep1Title);
