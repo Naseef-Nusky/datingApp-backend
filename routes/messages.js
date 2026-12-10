@@ -95,9 +95,53 @@ function toPlainMessage(m) {
   return { ...m };
 }
 
+/** Regular chat msgs that count toward the free first-inbound tease (not email/gift/system). */
+function isTrialCountableMessage(json) {
+  const type = normalizeChatMediaType(json.messageType || json.message_type || 'text');
+  if (type === 'email' || type === 'intro' || type === 'gift') return false;
+  const text = String(json.content || json.message_text || '').toLowerCase();
+  if (text.includes('added you to my contacts') || text.includes('removed you from my contacts')) {
+    return false;
+  }
+  return true;
+}
+
+function messageCreatedAt(json) {
+  return new Date(json.createdAt || json.created_at || 0).getTime();
+}
+
+/**
+ * True when this inbound message is the first countable reply in the chat (or pair).
+ * Free users may read that first receive for free; later inbound msgs blur.
+ */
+async function isFirstInboundForReceiver(receiverId, { chatId, senderId, excludeMessageId } = {}) {
+  const where = {
+    receiver: receiverId,
+    isDeleted: { [Op.or]: [false, null] },
+    messageType: { [Op.notIn]: ['email', 'intro', 'gift'] },
+  };
+  if (excludeMessageId) where.id = { [Op.ne]: excludeMessageId };
+  if (chatId) {
+    where.chatId = chatId;
+  } else if (senderId) {
+    where.sender = senderId;
+  } else {
+    where.sender = { [Op.ne]: receiverId };
+  }
+
+  const prior = await Message.findAll({
+    where,
+    attributes: ['id', 'content', 'messageType', 'message_type', 'message_text'],
+    limit: 5,
+    order: [['created_at', 'ASC']],
+  });
+  const countable = prior.filter((m) => isTrialCountableMessage(toPlainMessage(m)));
+  return countable.length === 0;
+}
+
 /**
  * Mask chat media URLs until unlocked, and blur inbound text for free users
- * (lockReceivedChatForFreeUsers) until they upgrade.
+ * (lockReceivedChatForFreeUsers) until they upgrade — except the first inbound (free tease).
  */
 async function maskChatMessagesForViewer(messages, viewer) {
   const viewerId = viewer?.id;
@@ -137,8 +181,19 @@ async function maskChatMessagesForViewer(messages, viewer) {
     unlockedSet = new Set(unlocks.map((u) => u.description));
   }
 
-  // First inbound message stays readable as a tease; later inbound msgs blur
-  let firstInboundSeen = false;
+  // First countable inbound stays readable; later inbound msgs lock (full text; client blurs)
+  let firstInboundId = null;
+  if (lockReceivedText) {
+    const inbounds = messages
+      .map((m) => toPlainMessage(m))
+      .filter((json) => {
+        const isInbound =
+          String(json.receiver) === String(viewerId) && String(json.sender) !== String(viewerId);
+        return isInbound && isTrialCountableMessage(json);
+      })
+      .sort((a, b) => messageCreatedAt(a) - messageCreatedAt(b));
+    if (inbounds.length) firstInboundId = String(inbounds[0].id);
+  }
 
   return messages.map((m) => {
     const json = toPlainMessage(m);
@@ -146,17 +201,14 @@ async function maskChatMessagesForViewer(messages, viewer) {
     const isInbound = String(json.receiver) === String(viewerId) && String(json.sender) !== String(viewerId);
     const isOwn = String(json.sender) === String(viewerId);
 
-    let contentLocked = false;
-    if (lockReceivedText && isInbound) {
-      if (!firstInboundSeen) {
-        firstInboundSeen = true;
-        contentLocked = false;
-      } else {
-        contentLocked = true;
-      }
-    }
+    const contentLocked = Boolean(
+      lockReceivedText &&
+        isInbound &&
+        isTrialCountableMessage(json) &&
+        String(json.id) !== firstInboundId
+    );
 
-    // Own / non-media messages — keep real text; clients CSS-blur when contentLocked
+    // Own / non-media messages — keep full text; client applies CSS blur when contentLocked
     if (!isChatMediaType(type)) {
       if (!contentLocked) {
         return { ...json, contentLocked: false, mediaLocked: false };
@@ -189,6 +241,11 @@ async function maskChatMessagesForViewer(messages, viewer) {
         contentLocked: true,
         receivedChatLocked: true,
       };
+    }
+
+    // First inbound is free (text + media readable)
+    if (lockReceivedText && isInbound && firstInboundId && String(json.id) === firstInboundId) {
+      return { ...json, mediaLocked: false, contentLocked: false };
     }
 
     const unlocked = unlockedSet.has(chatMediaUnlockDesc(json.id));
@@ -613,17 +670,23 @@ router.post('/', protect, async (req, res) => {
         const emitType = normalizeChatMediaType(effectiveType || messageType);
         let emitMediaUrl = mediaUrl || null;
         let mediaLocked = false;
-        let emitContent = content;
         let contentLocked = false;
-        // Free users: mark inbound locked (client blurs real text; API reload applies first-msg tease)
+        // Free users: first inbound readable; later inbound msgs blur (full text kept)
         const lockForReceiver = await shouldLockReceivedChat(receiverId);
-        if (lockForReceiver) {
+        const firstInboundFree =
+          lockForReceiver &&
+          (await isFirstInboundForReceiver(receiverId, {
+            chatId: chat?.id || null,
+            senderId: req.user.id,
+            excludeMessageId: message.id,
+          }));
+        if (lockForReceiver && !firstInboundFree) {
           contentLocked = true;
           if (isChatMediaType(emitType) && emitMediaUrl) {
             mediaLocked = true;
             if (emitType !== 'image') emitMediaUrl = null;
           }
-        } else if (isChatMediaType(emitType) && emitMediaUrl) {
+        } else if (!firstInboundFree && isChatMediaType(emitType) && emitMediaUrl) {
           // Receiver pays to view chat media (same as email attachments)
           mediaLocked = true;
           if (emitType !== 'image') emitMediaUrl = null;
@@ -632,7 +695,7 @@ router.post('/', protect, async (req, res) => {
           messageId: message.id,
           senderId: req.user.id,
           receiverId: receiverId,
-          content: emitContent,
+          content: content,
           mediaUrl: emitMediaUrl,
           mediaLocked,
           contentLocked,
@@ -1200,16 +1263,28 @@ router.get('/conversations', protect, async (req, res) => {
             order: [['created_at', 'DESC']],
           });
 
+          let lastMessageMasked = lastMessage;
+          if (lastMessage) {
+            // Mask with full chat inbound order so "first receive free" is correct
+            const chatMsgs = await Message.findAll({
+              where: { chatId: chat.id, isDeleted: false },
+              order: [['created_at', 'ASC']],
+            });
+            const maskedAll = await maskChatMessagesForViewer(chatMsgs, req.user);
+            lastMessageMasked =
+              maskedAll.find((m) => String(m.id) === String(lastMessage.id)) ||
+              toPlainMessage(lastMessage);
+          }
+
           return {
             userId: otherUser.id,
-            chatId: chat.id,
             user: {
               id: otherUser.id,
               email: otherUser.email,
               profile: otherUser.profile,
             },
             otherUserRole: otherUser.userType,
-            lastMessage,
+            lastMessage: lastMessageMasked,
             chatPreview: chat.lastMessage || null,
             lastMessageAt: chat.lastMessageAt || lastMessage?.createdAt || lastMessage?.created_at || null,
             unreadCount,
@@ -1227,51 +1302,6 @@ router.get('/conversations', protect, async (req, res) => {
         conversations.forEach((c) => {
           delete c.otherUserRole;
         });
-      }
-
-      // Free users: mark inbound last-message previews as locked (sidebar blurs them)
-      const lockReceived = !isStreamer && (await shouldLockReceivedChat(req.user));
-      if (lockReceived) {
-        conversations = await Promise.all(
-          conversations.map(async (c) => {
-            const lm = c.lastMessage;
-            if (!lm) return { ...c, previewLocked: false };
-            const plain = typeof lm.toJSON === 'function' ? lm.toJSON() : lm;
-            const inbound = String(plain.sender) !== String(req.user.id);
-            if (!inbound || !c.chatId && !plain.chatId) {
-              // Still lock any inbound last message when free-user lock is on
-              // (first tease is only in the open chat thread)
-              if (!inbound) return { ...c, lastMessage: plain, previewLocked: false };
-            }
-            if (!inbound) return { ...c, lastMessage: plain, previewLocked: false };
-
-            let inboundCount = 0;
-            const chatIdForCount = plain.chatId || c.chatId;
-            if (chatIdForCount) {
-              inboundCount = await Message.count({
-                where: {
-                  chatId: chatIdForCount,
-                  receiver: req.user.id,
-                  isDeleted: false,
-                },
-              });
-            } else {
-              inboundCount = await Message.count({
-                where: {
-                  sender: c.userId,
-                  receiver: req.user.id,
-                  isDeleted: false,
-                },
-              });
-            }
-            const previewLocked = inboundCount > 1;
-            return {
-              ...c,
-              lastMessage: { ...plain, contentLocked: previewLocked },
-              previewLocked,
-            };
-          })
-        );
       }
 
       return res.json(conversations);

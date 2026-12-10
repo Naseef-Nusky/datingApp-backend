@@ -543,6 +543,20 @@ export async function createCompanionOutboundMessage({
   if (io) {
     const memberStr = String(memberId);
     const lockForMember = await shouldLockReceivedChat(memberId);
+    let contentLocked = false;
+    if (lockForMember) {
+      const priorInbound = await Message.count({
+        where: {
+          chatId: chat.id,
+          receiver: memberId,
+          sender: { [Op.ne]: memberId },
+          id: { [Op.ne]: message.id },
+          messageType: { [Op.notIn]: ['email', 'intro', 'gift'] },
+          isDeleted: { [Op.or]: [false, null] },
+        },
+      });
+      contentLocked = priorInbound > 0;
+    }
     io.to(`user-${memberStr}`).emit('new-message', {
       messageId: message.id,
       senderId: companionId,
@@ -553,8 +567,8 @@ export async function createCompanionOutboundMessage({
       createdAt: message.createdAt,
       attachments,
       isAiCompanion: true,
-      contentLocked: Boolean(lockForMember),
-      receivedChatLocked: Boolean(lockForMember),
+      contentLocked,
+      receivedChatLocked: contentLocked,
     });
     io.to(`user-${memberStr}`).emit('contact-update', {
       userId: companionId,

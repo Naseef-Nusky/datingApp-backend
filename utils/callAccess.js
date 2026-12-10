@@ -16,8 +16,8 @@ export function hasActiveSubscription(user) {
 }
 
 /**
- * Free (non-subscribed) users may still send chat messages, but inbound
- * messages are blurred until they upgrade — CRM: lockReceivedChatForFreeUsers.
+ * Free (non-subscribed) users may still send chat messages. Inbound replies
+ * after the first free receive are blurred until upgrade — CRM: lockReceivedChatForFreeUsers.
  */
 export async function shouldLockReceivedChat(userOrId) {
   const user =
@@ -139,8 +139,8 @@ async function loadUserForAccess(userOrId) {
  * @param {{ receiverId?: string, waiveSubscription?: boolean } } [options]
  *        waiveSubscription — e.g. messaging an AI companion (engagement); credits still apply when cost > 0
  *
- * Free (non-subscribed) users may send chat for free (0 credits). Inbound replies
- * are blurred until they upgrade when lockReceivedChatForFreeUsers is on.
+ * Free (non-subscribed) users may send chat for free (0 credits). First inbound
+ * reply is free to read; later inbound replies blur when lockReceivedChatForFreeUsers is on.
  */
 export async function checkCanSendChat(userOrId, options = {}) {
   const user = await loadUserForAccess(userOrId);
