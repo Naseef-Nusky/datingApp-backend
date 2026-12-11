@@ -13,6 +13,7 @@
     "dev:mobile": "MOBILE_DB_ENV=1 nodemon server.js",
     "seed": "node scripts/seedUsers.js",
     "seed-ai-companions": "node scripts/seedAiCompanions.js",
+    "sync-ai-companions-photos": "node scripts/syncAiCompanionsFromProfileFolders.js",
     "ensure-apple-sub": "node scripts/ensureAppleSubColumn.js",
     "create-review-user": "node scripts/createAppReviewUser.js",
     "backfill-zodiac": "node scripts/backfillZodiac.js",

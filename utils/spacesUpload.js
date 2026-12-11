@@ -68,14 +68,16 @@ export const uploadToSpaces = async (fileBuffer, mimetype, folder = 'profiles', 
       Body: fileBuffer,
       ContentType: mimetype,
       ACL: 'public-read', // Make file publicly accessible
+      CacheControl: 'public, max-age=31536000, immutable',
     });
 
     await s3Client.send(command);
 
-    // Return public URL
-    // DigitalOcean Spaces URL format: https://{space-name}.{region}.digitaloceanspaces.com/{filename}
-    const publicUrl = `https://${spacesName}.${spacesEndpoint}/${filename}`;
-    
+    // Optional CDN: set DO_SPACES_CDN_HOST=nexdatingmedia.lon1.cdn.digitaloceanspaces.com
+    // only after CDN is enabled in DigitalOcean (otherwise images 404).
+    const host = process.env.DO_SPACES_CDN_HOST || `${spacesName}.${spacesEndpoint}`;
+    const publicUrl = `https://${host}/${filename}`;
+
     return publicUrl;
   } catch (error) {
     console.error('Upload to Spaces error:', error);
