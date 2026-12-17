@@ -21,6 +21,7 @@ import {
 import { isDummyUserEmail, excludeDummyUsersEmailWhere } from '../utils/dummyUser.js';
 import { normalizeZodiacKey, resolveZodiacSign, enrichLifestyle } from '../utils/zodiac.js';
 import AiCompanionPersona from '../models/AiCompanionPersona.js';
+import { resolveCompanionOnlineForViewer } from '../utils/aiCompanionPresence.js';
 
 const router = express.Router();
 
@@ -448,58 +449,55 @@ router.get('/', protect, async (req, res) => {
     // are accurate across the entire matching dataset.
     const paginatedProfiles = filteredProfiles.slice(offset, offset + limitNum);
 
-    // Get user details for each paginated profile
-    const profilesWithUsers = await Promise.all(
-      paginatedProfiles.map(async (profile) => {
-        try {
-          const user = await User.findByPk(profile.userId, {
+    const pageUserIds = paginatedProfiles.map((p) => p.userId).filter(Boolean);
+    const [pageUsers, pagePersonas] = await Promise.all([
+      pageUserIds.length
+        ? User.findAll({
+            where: { id: pageUserIds },
             attributes: ['id', 'email', 'userType', 'credits', 'isActive', 'isVerified', 'isFreeUser', 'isAiCompanion'],
-          });
-          return {
-            id: profile.id,
-            userId: profile.userId,
-            firstName: profile.firstName,
-            lastName: profile.lastName || '',
-            age: profile.age,
-            gender: profile.gender,
-            bio: profile.bio || '',
-            photos: Array.isArray(profile.photos) ? profile.photos : [],
-            coverPhoto: profile.coverPhoto || null,
-            location: profile.location || {},
-            interests: Array.isArray(profile.interests) ? profile.interests : [],
-            lifestyle: enrichLifestyle(profile.lifestyle || {}),
-            preferences: profile.preferences || {},
-            wishlist: Array.isArray(profile.wishlist) ? profile.wishlist : [],
-            isOnline: !!profile.isOnline,
-            todayStatus: profile.todayStatus || null,
-            isAiCompanion: Boolean(user?.isAiCompanion),
-            user: user || null,
-          };
-        } catch (error) {
-          console.error(`Error fetching user for profile ${profile.id}:`, error);
-          return {
-            id: profile.id,
-            userId: profile.userId,
-            firstName: profile.firstName,
-            lastName: profile.lastName || '',
-            age: profile.age,
-            gender: profile.gender,
-            bio: profile.bio || '',
-            photos: Array.isArray(profile.photos) ? profile.photos : [],
-            coverPhoto: profile.coverPhoto || null,
-            location: profile.location || {},
-            interests: Array.isArray(profile.interests) ? profile.interests : [],
-            lifestyle: enrichLifestyle(profile.lifestyle || {}),
-            preferences: profile.preferences || {},
-            wishlist: Array.isArray(profile.wishlist) ? profile.wishlist : [],
-            isOnline: !!profile.isOnline,
-            todayStatus: profile.todayStatus || null,
-            isAiCompanion: false,
-            user: null,
-          };
-        }
-      })
-    );
+          })
+        : [],
+      pageUserIds.length
+        ? AiCompanionPersona.findAll({
+            where: { userId: pageUserIds },
+            attributes: ['userId', 'onlineDay'],
+          })
+        : [],
+    ]);
+    const usersById = new Map(pageUsers.map((u) => [String(u.id), u]));
+    const personaByUserId = new Map(pagePersonas.map((p) => [String(p.userId), p]));
+
+    // Get user details for each paginated profile
+    const profilesWithUsers = paginatedProfiles.map((profile) => {
+      const user = usersById.get(String(profile.userId)) || null;
+      const persona = personaByUserId.get(String(profile.userId));
+      const isAiCompanion = Boolean(user?.isAiCompanion);
+      return {
+        id: profile.id,
+        userId: profile.userId,
+        firstName: profile.firstName,
+        lastName: profile.lastName || '',
+        age: profile.age,
+        gender: profile.gender,
+        bio: profile.bio || '',
+        photos: Array.isArray(profile.photos) ? profile.photos : [],
+        coverPhoto: profile.coverPhoto || null,
+        location: profile.location || {},
+        interests: Array.isArray(profile.interests) ? profile.interests : [],
+        lifestyle: enrichLifestyle(profile.lifestyle || {}),
+        preferences: profile.preferences || {},
+        wishlist: Array.isArray(profile.wishlist) ? profile.wishlist : [],
+        isOnline: resolveCompanionOnlineForViewer({
+          isAiCompanion,
+          onlineDay: persona?.onlineDay,
+          storedIsOnline: profile.isOnline,
+          viewerCreatedAt: req.user?.createdAt,
+        }),
+        todayStatus: profile.todayStatus || null,
+        isAiCompanion,
+        user,
+      };
+    });
 
     res.json({
       profiles: profilesWithUsers,
@@ -566,7 +564,20 @@ router.get('/:id', protect, async (req, res) => {
       return res.status(404).json({ message: 'Profile not found' });
     }
 
-    const profileOnlineState = !!profile.isOnline;
+    let companionPersona = null;
+    if (user?.isAiCompanion) {
+      try {
+        companionPersona = await AiCompanionPersona.findOne({ where: { userId: profile.userId } });
+      } catch (personaErr) {
+        console.error('Load AI persona for online state error:', personaErr.message);
+      }
+    }
+    const profileOnlineState = resolveCompanionOnlineForViewer({
+      isAiCompanion: Boolean(user?.isAiCompanion),
+      onlineDay: companionPersona?.onlineDay,
+      storedIsOnline: profile.isOnline,
+      viewerCreatedAt: req.user?.createdAt,
+    });
 
     // Increment profile views
     profile.profileViews += 1;
@@ -641,21 +652,14 @@ router.get('/:id', protect, async (req, res) => {
     }
 
     let aiPersona = null;
-    if (user?.isAiCompanion) {
-      try {
-        const persona = await AiCompanionPersona.findOne({ where: { userId: profile.userId } });
-        if (persona) {
-          aiPersona = {
-            displayLabel: persona.displayLabel || null,
-            characterBrief: persona.characterBrief || null,
-            humourStyle: persona.humourStyle || null,
-            messageLength: persona.messageLength || null,
-            emojiUse: persona.emojiUse || null,
-          };
-        }
-      } catch (personaErr) {
-        console.error('Load AI persona for profile error:', personaErr.message);
-      }
+    if (companionPersona) {
+      aiPersona = {
+        displayLabel: companionPersona.displayLabel || null,
+        characterBrief: companionPersona.characterBrief || null,
+        humourStyle: companionPersona.humourStyle || null,
+        messageLength: companionPersona.messageLength || null,
+        emojiUse: companionPersona.emojiUse || null,
+      };
     }
 
     res.json({

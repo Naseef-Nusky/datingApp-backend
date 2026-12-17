@@ -56,6 +56,7 @@ export async function ensureAiCompanionSchema() {
     `ALTER TABLE ai_companion_personas ALTER COLUMN gift_suggest_min_active_days SET DEFAULT 3`,
     `UPDATE ai_companion_personas SET gift_suggest_min_hours = 72 WHERE gift_suggest_min_hours IS NULL OR gift_suggest_min_hours IN (6, 24, 48)`,
     `UPDATE ai_companion_personas SET gift_suggest_min_active_days = 3 WHERE gift_suggest_min_active_days IS NULL OR gift_suggest_min_active_days IN (1, 2)`,
+    `ALTER TABLE ai_companion_personas ADD COLUMN IF NOT EXISTS online_day INTEGER`,
     `CREATE INDEX IF NOT EXISTS ai_companions_user_active_idx ON users (is_ai_companion) WHERE is_ai_companion = true`,
     `CREATE INDEX IF NOT EXISTS ai_callback_status_idx ON ai_callback_requests (status)`,
   ];

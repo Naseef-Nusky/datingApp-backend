@@ -24,9 +24,9 @@ const SUBSCRIPTION_MODAL_KEYS = [
 // Subscription plans (fallback when CRM pack has no credits)
 const SUBSCRIPTION_PLANS = {
   free: { credits: 0, price: 0 },
-  basic: { credits: 100, price: 9.99 },
-  premium: { credits: 500, price: 29.99 },
-  vip: { credits: 1500, price: 79.99 },
+  basic: { credits: 150, price: 18.75 },
+  premium: { credits: 600, price: 126 },
+  vip: { credits: 1500, price: 285 },
 };
 
 // Parse credits number from CRM creditsLabel (e.g. "150 Credits/Mo" -> 150)
@@ -147,6 +147,7 @@ async function getOrCreateStripeRefillPrice(packId, displayLabel, credits, amoun
 // @access  Public
 router.get('/subscription-modal', async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store');
     const settings = await getCreditSettings();
     const modal = {};
     SUBSCRIPTION_MODAL_KEYS.forEach((key) => {
@@ -155,6 +156,26 @@ router.get('/subscription-modal', async (req, res) => {
     res.json(modal);
   } catch (error) {
     console.error('Get subscription modal error:', error);
+    res.status(500).json({ message: 'Server error' });
+  }
+});
+
+// @route   GET /api/credits/offer-banner
+// @desc    Header credits offer button (text, timer) – editable from CRM
+// @access  Public
+router.get('/offer-banner', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const settings = await getCreditSettings();
+    const buttonText = String(settings.creditsOfferButtonText || '').trim();
+    res.json({
+      enabled: settings.creditsOfferEnabled === true && Boolean(buttonText),
+      buttonText,
+      showTimer: settings.creditsOfferShowTimer === true,
+      endsAt: settings.creditsOfferEndsAt || '',
+    });
+  } catch (error) {
+    console.error('Get offer banner error:', error);
     res.status(500).json({ message: 'Server error' });
   }
 });
@@ -219,6 +240,7 @@ router.get('/mingle-access', protect, async (req, res) => {
 // @access  Private
 router.get('/service-costs', protect, async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store');
     const settings = await getCreditSettings();
     res.json({
       chatMessage: settings.chatMessage ?? 0,
@@ -241,6 +263,7 @@ router.get('/service-costs', protect, async (req, res) => {
 // @access  Private (user must be logged in to see refill packs)
 router.get('/refill-packs', protect, async (req, res) => {
   try {
+    res.set('Cache-Control', 'no-store');
     const settings = await getCreditSettings();
     const packs = Array.isArray(settings.refillPacks) && settings.refillPacks.length
       ? settings.refillPacks

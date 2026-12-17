@@ -3048,8 +3048,20 @@ router.put(
       if (req.body.subscriptionDisclaimer != null) partial.subscriptionDisclaimer = String(req.body.subscriptionDisclaimer);
       // Refill credit packs (refill popup)
       if (Array.isArray(req.body.refillPacks)) partial.refillPacks = req.body.refillPacks;
+      if (req.body.creditsOfferEnabled != null) partial.creditsOfferEnabled = Boolean(req.body.creditsOfferEnabled);
+      if (req.body.creditsOfferButtonText != null) {
+        const nextText = String(req.body.creditsOfferButtonText).trim();
+        if (nextText) partial.creditsOfferButtonText = nextText;
+      }
+      if (req.body.creditsOfferShowTimer != null) partial.creditsOfferShowTimer = Boolean(req.body.creditsOfferShowTimer);
+      if (req.body.creditsOfferEndsAt != null) {
+        const nextEndsAt = String(req.body.creditsOfferEndsAt).trim();
+        if (nextEndsAt) partial.creditsOfferEndsAt = nextEndsAt;
+      }
 
       const settings = await updateCreditSettings(partial);
+      const io = req.io || req.app?.get?.('io');
+      if (io) io.emit('credit-settings-updated', { at: Date.now() });
       res.json({ settings });
     } catch (error) {
       console.error('Error updating credit settings:', error);

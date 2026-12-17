@@ -11,6 +11,8 @@ import {
 import { getSiteSettings } from './siteSettings.js';
 import { USA_CITIES } from './aiCompanionProfileDefaults.js';
 import { shouldLockReceivedChat } from './callAccess.js';
+import { memberSignupDayNumber } from './aiCompanionPresence.js';
+import { openerLineFor } from './aiCompanionOpeners.js';
 
 const CALL_REQUEST_PATTERNS =
   /\b(video\s*call|voice\s*call|call\s*me|facetime|face\s*time|can\s*we\s*call|phone\s*call|wanna\s*call|want\s*to\s*call|ring\s*me)\b/i;
@@ -65,6 +67,7 @@ export async function isActiveAiCompanion(userId) {
   });
   if (!user?.isAiCompanion || !user.isActive) return null;
   if (user.aiPersona && user.aiPersona.isActive === false) return null;
+  // Online/offline is display-only: both online-day and offline companions still reply.
   return user;
 }
 
@@ -990,105 +993,9 @@ function interestHook(companion) {
   return m ? m[1].toLowerCase() : null;
 }
 
-/** Persona-aware first message — jump straight into chat (no "welcome"). */
-function buildWelcomeMessage(companion) {
-  const name = companion.profile?.firstName || 'hey';
-  const humour = String(companion.aiPersona?.humourStyle || 'warm').toLowerCase();
-  const length = String(companion.aiPersona?.messageLength || 'medium').toLowerCase();
-  const emojiUse = String(companion.aiPersona?.emojiUse || 'light').toLowerCase();
-  const hook = interestHook(companion);
-  const e = (s) => (emojiUse === 'none' ? '' : emojiUse === 'frequent' ? ` ${s}` : Math.random() > 0.45 ? ` ${s}` : '');
-
-  const byHumour = {
-    dry: [
-      () => `${name} here. what's the story.`,
-      () => `hi. i'm ${name}. not big on small talk — what are you into?`,
-      () => `${name}. anything interesting about you.`,
-    ],
-    witty: [
-      () => `well well — ${name} checking in. what dragged you here tonight?`,
-      () => `hi, ${name}. algorithm put us here — what's your deal?`,
-      () => `${name} here. if this is awkward, blame me — how's your day going?`,
-    ],
-    flirty: [
-      () => `hey${e('😉')} ${name} here. how's your night looking?`,
-      () => `hi stranger${e('✨')} i'm ${name}. tell me something fun about you.`,
-      () => `${name} sliding in${e('😊')} what are you up to right now?`,
-    ],
-    playful: [
-      () => `yoo it's ${name}${e('😄')} spill — day going okay?`,
-      () => `hey hey${e('👋')} ${name} in the chat. what are you into?`,
-      () => `${name} popping by${e('🙂')} how's it feeling over there?`,
-    ],
-    cheeky: [
-      () => `kidding aside${e('😏')} i'm ${name}. hi — what are you up to?`,
-      () => `${name} here. don't leave me hanging — say hi back.`,
-      () => `hey you${e('😉')} ${name}. figure someone should make the first move.`,
-    ],
-    warm: [
-      () => `hi, i'm ${name}${e('🙂')} how's your day going?`,
-      () => `hey${e('💛')} ${name} here. nice to meet you — what are you up to?`,
-      () => `hey${e('😊')} i'm ${name}. hope you're having a good one — anything on your mind?`,
-    ],
-    caring: [
-      () => `hi love, it's ${name}${e('🙂')} how are you feeling today?`,
-      () => `hey, i'm ${name}. i'm here if you want a friendly chat — how's your day?`,
-      () => `${name} here${e('🌸')} anything on your mind tonight?`,
-    ],
-    thoughtful: [
-      () => `hello — ${name} here. what's been on your mind lately?`,
-      () => `hi, i'm ${name}. what are you hoping to find here?`,
-      () => `${name}. how has your week been so far?`,
-    ],
-    sophisticated: [
-      () => `hello, i'm ${name}. hope you're having a lovely evening — what brought you online?`,
-      () => `${name} here. any favourite ${hook || 'topics'} you like talking about?`,
-      () => `hi — ${name}. pleased to meet you. how has your day been?`,
-    ],
-    fun: [
-      () => `heeey it's ${name}${e('🎉')} what's the vibe today?`,
-      () => `${name} checking in${e('✨')} tell me something random.`,
-      () => `hihi ${name} here${e('😄')} ready for good chat energy?`,
-    ],
-    shy: [
-      () => `um hi... i'm ${name}${e('🙂')} thought i'd say hello. no pressure.`,
-      () => `hey, ${name} here. a bit nervous messaging first — how are you?`,
-      () => `hi${e('😊')} ${name}. just a quiet hello if you're around.`,
-    ],
-    professional: [
-      () => `hi, i'm ${name}. how's your day going so far?`,
-      () => `${name} here. figured i'd introduce myself — what are you looking for?`,
-      () => `hello — ${name}. nice to meet you. what are you into?`,
-    ],
-    'laid-back': [
-      () => `hey${e('🤙')} ${name} here. how's it going?`,
-      () => `${name}. no rush — day treating you alright?`,
-      () => `yo it's ${name}${e('🙂')} hang out whenever. what are you up to?`,
-    ],
-  };
-
-  const pool = byHumour[humour] || byHumour.warm;
-  let msg = pickOne(pool)();
-
-  if (hook && !msg.toLowerCase().includes(hook) && Math.random() > 0.4) {
-    const extras = {
-      short: ` into ${hook}?`,
-      medium: ` also — are you into ${hook} at all?`,
-      long: ` by the way, i've been into ${hook} lately — you into that too, or something totally different?`,
-    };
-    msg = `${msg.replace(/\?$/, '')}${extras[length] || extras.medium}`;
-  } else if (length === 'long' && msg.split(/\s+/).length < 18) {
-    msg = `${msg} no rush to reply — just thought a friendly hello might be nice.`;
-  } else if (length === 'short') {
-    msg = msg
-      .replace(/\s*—\s*/g, '. ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const parts = msg.split(/(?<=[.!?])\s+/);
-    if (parts.length > 2) msg = parts.slice(0, 2).join(' ');
-  }
-
-  return msg.trim();
+/** First message from the gendered one-liner pools, sent as written. */
+function buildWelcomeMessage(companion, memberId = null) {
+  return openerLineFor(companion, memberId);
 }
 
 async function pickWelcomeCompanions(newUserId, site) {
@@ -1120,14 +1027,20 @@ async function pickWelcomeCompanions(newUserId, site) {
         required: true,
       },
     ],
-    limit: 30,
+    limit: 80,
   });
 
   if (!companions.length) return [];
 
-  const shuffled = companions.sort(() => Math.random() - 0.5);
-  const max = Math.min(Number(site.aiCompanionWelcomeMax) || 10, shuffled.length);
-  return shuffled.slice(0, max);
+  const memberDay = memberSignupDayNumber(member.createdAt);
+  const preferred = companions.filter((c) => Number(c.aiPersona?.onlineDay) === memberDay);
+  const others = companions.filter((c) => Number(c.aiPersona?.onlineDay) !== memberDay);
+  const ordered = [
+    ...preferred.sort(() => Math.random() - 0.5),
+    ...others.sort(() => Math.random() - 0.5),
+  ];
+  const max = Math.min(Number(site.aiCompanionWelcomeMax) || 10, ordered.length);
+  return ordered.slice(0, max);
 }
 
 /**
@@ -1175,7 +1088,7 @@ export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
     const out = await createCompanionOutboundMessage({
       companionId: c.id,
       memberId: newUserId,
-      content: buildWelcomeMessage(c),
+      content: buildWelcomeMessage(c, newUserId),
       io,
     });
     results.push(out);
@@ -1191,6 +1104,15 @@ export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
 export async function scheduleWelcomeFromMatchingCompanions(newUserId, io = null) {
   const site = await getSiteSettings();
   if (site.enableAiCompanions === false) return { scheduled: 0, delaysMs: [] };
+
+  // First 5 days use the online/offline day campaign instead of the old 10-wave welcome.
+  try {
+    const { startMemberDayCampaign } = await import('./aiCompanionDayCampaign.js');
+    const started = await startMemberDayCampaign(newUserId, io);
+    if (started?.started) return { scheduled: 0, delaysMs: [], campaign: true };
+  } catch (err) {
+    console.error('[AI day campaign] start failed:', err.message);
+  }
 
   const wave1 = Math.max(0, Number(site.aiCompanionWelcomeWave1Count) || 3);
   const wave2 = Math.max(0, Number(site.aiCompanionWelcomeWave2Count) || 4);
@@ -1211,7 +1133,7 @@ export async function scheduleWelcomeFromMatchingCompanions(newUserId, io = null
     const delayMs = welcomeDelayMsForIndex(i, site);
     delaysMs.push(delayMs);
     const name = c.profile?.firstName || 'Hey';
-    const content = buildWelcomeMessage(c);
+    const content = buildWelcomeMessage(c, newUserId);
 
     setTimeout(() => {
       createCompanionOutboundMessage({

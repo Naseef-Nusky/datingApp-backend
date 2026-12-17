@@ -90,6 +90,13 @@ const AiCompanionPersona = sequelize.define(
       defaultValue: true,
       field: 'welcome_enabled',
     },
+    /** Signup-day group: 1–5 = appear online on that member day, null = always shown offline. Bot still replies either way. */
+    onlineDay: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      defaultValue: null,
+      field: 'online_day',
+    },
     systemPromptExtra: {
       type: DataTypes.TEXT,
       allowNull: true,

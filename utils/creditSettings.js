@@ -1,61 +1,37 @@
 import SystemSetting from '../models/SystemSetting.js';
+import { normalizeRefillPackOffer } from './refillOfferCalc.js';
 
 const SETTINGS_KEY = 'credit.settings';
+export const CREDITS_CATALOG_VERSION = 2;
 
 // Default subscription modal (Upgrade modal) – editable from CRM
 const DEFAULT_SUBSCRIPTION_MODAL = {
-  subscriptionModalTitle: 'Subscribe to a Monthly Credit Pack & Date FREELY!',
-  subscriptionStep1Title: '1. Choose Monthly Credit Pack Size:',
-  subscriptionStep2Title: '2. Get Bonuses:',
+  subscriptionModalTitle: 'Real chemistry starts with a conversation',
+  subscriptionStep1Title: 'Get to know someone new or pick up where you left off with a monthly credit pack from Vantage Dating.',
+  subscriptionStep2Title: 'Get to know each other better',
   subscriptionPacks: [
-    { plan: 'basic', creditsLabel: '150 Credits/Mo', wasPrice: '69', price: '19.99', save: 'SAVE 66%' },
-    { plan: 'premium', creditsLabel: '600 Credits/Mo', wasPrice: '179', price: '149', save: 'SAVE 16%' },
-    { plan: 'vip', creditsLabel: '1500 Credits/Mo', wasPrice: '369', price: '299', save: 'SAVE 16%' },
+    { plan: 'basic', creditsLabel: '150 Credits/Mo', price: '18.75', perDay: '0.63', featuredNote: '150 credits per month' },
+    { plan: 'premium', creditsLabel: '600 Credits/Mo', price: '126.00', perDay: '4.00' },
+    { plan: 'vip', creditsLabel: '1500 Credits/Mo', price: '285.00', perDay: '9.10' },
   ],
   subscriptionBonuses: [
-    { iconType: 'infinity', iconBg: 'bg-blue-500', bold: 'Free Communication', rest: ' with all members, except Free Users' },
-    { iconType: 'coins', iconBg: 'bg-amber-500', bold: 'Get Credits Each Month', rest: ' to spend on gifts and communication' },
-    { iconType: 'comment', iconBg: 'bg-teal-500', bold: 'Read All Messages', rest: ' you receive in chat' },
-    { iconType: 'paperplane', iconBg: 'bg-red-500', bold: "Let's Mingle", rest: ' to reach out to members with one message.' },
+    { iconType: 'paperplane', iconBg: 'bg-vantage-purple', bold: 'Make the first move', rest: 'Spot someone you’d like to get to know? Send a message and see where it leads.' },
+    { iconType: 'comment', iconBg: 'bg-vantage-purple', bold: 'Go beyond small talk', rest: 'Find out what you have in common and see if there’s a spark.' },
+    { iconType: 'infinity', iconBg: 'bg-vantage-purple', bold: 'Pick up where you left off', rest: 'Keep your messages together so it’s easy to find a conversation and jump back in.' },
+    { iconType: 'coins', iconBg: 'bg-vantage-purple', bold: 'Use your credits your way', rest: 'Keep chatting, send a virtual gift, or take the conversation to a video call.' },
+    { iconType: 'coins', iconBg: 'bg-vantage-purple', bold: 'Top up whenever you like', rest: 'If you need more credits, you can buy another pack whenever you’re ready.' },
   ],
-  subscriptionCostLinkText: 'Click here to see the cost of services.',
-  subscriptionDisclaimer: '*1st month discounted: starting from the 2nd month you will be charged 49.99 USD.',
+  subscriptionCostLinkText: 'View credit costs',
+  subscriptionDisclaimer: 'This is a recurring monthly subscription. You can cancel anytime in your profile settings.',
 };
 
 // Default one-time refill credit packs (refill popup) – editable from CRM
 export const DEFAULT_REFILL_PACKS = [
-  {
-    id: 'p20',
-    credits: 20,
-    price: 16,
-    saveLabel: 'SAVE 20%',
-    badge: 'BESTSELLER',
-    imageUrl: '',
-  },
-  {
-    id: 'p50',
-    credits: 50,
-    price: 39,
-    saveLabel: 'SAVE 17%',
-    badge: '',
-    imageUrl: '',
-  },
-  {
-    id: 'p160',
-    credits: 160,
-    price: 99,
-    saveLabel: 'SAVE 16%',
-    badge: '',
-    imageUrl: '',
-  },
-  {
-    id: 'p1000',
-    credits: 1000,
-    price: 480,
-    saveLabel: 'SAVE 16%',
-    badge: 'BEST VALUE',
-    imageUrl: '',
-  },
+  { id: 'p20', credits: 20, price: 12, saveLabel: '', offPercent: 25, offLabel: '25% OFF', wasPrice: '16.00', badge: '', imageUrl: '' },
+  { id: 'p60', credits: 60, price: 33, saveLabel: '', offPercent: 25, offLabel: '25% OFF', wasPrice: '44.00', badge: '', imageUrl: '' },
+  { id: 'p175', credits: 175, price: 86, saveLabel: '', offPercent: 25, offLabel: '25% OFF', wasPrice: '114.67', badge: 'POPULAR', imageUrl: '' },
+  { id: 'p420', credits: 420, price: 194, saveLabel: '', offPercent: 25, offLabel: '25% OFF', wasPrice: '258.67', badge: '', imageUrl: '' },
+  { id: 'p1000', credits: 1000, price: 425, saveLabel: '', offPercent: 25, offLabel: '25% OFF', wasPrice: '566.67', badge: 'BEST VALUE', imageUrl: '' },
 ];
 
 // Default credit configuration used when no CRM settings are stored yet
@@ -84,22 +60,73 @@ export const DEFAULT_CREDIT_SETTINGS = {
   lockReceivedChatForFreeUsers: true,
   // One-time refill credit packs for refill popup
   refillPacks: DEFAULT_REFILL_PACKS,
+  creditsCatalogVersion: CREDITS_CATALOG_VERSION,
+  creditsOfferEnabled: false,
+  creditsOfferButtonText: '',
+  creditsOfferShowTimer: false,
+  creditsOfferEndsAt: '',
   ...DEFAULT_SUBSCRIPTION_MODAL,
 };
+
+function perDayForPack(pack) {
+  if (pack?.perDay) return String(pack.perDay);
+  const fallback = DEFAULT_SUBSCRIPTION_MODAL.subscriptionPacks.find(
+    (item) => item.plan === pack?.plan && String(item.price) === String(pack?.price)
+  );
+  if (fallback?.perDay) return fallback.perDay;
+  const price = Number(String(pack?.price ?? '').replace(/[^0-9.]/g, ''));
+  if (Number.isFinite(price) && price > 0) return (price / 30).toFixed(2);
+  return '';
+}
+
+function withPackDailyPrices(settings) {
+  const packs = Array.isArray(settings.subscriptionPacks)
+    ? settings.subscriptionPacks
+    : DEFAULT_SUBSCRIPTION_MODAL.subscriptionPacks;
+  return {
+    ...settings,
+    subscriptionPacks: packs.map((pack) => ({
+      ...pack,
+      perDay: perDayForPack(pack),
+    })),
+  };
+}
+
+function withRefillOfferLabels(settings) {
+  const packs = Array.isArray(settings.refillPacks) ? settings.refillPacks : DEFAULT_REFILL_PACKS;
+  return {
+    ...settings,
+    refillPacks: packs.map((pack) => normalizeRefillPackOffer(pack)),
+  };
+}
+
+function withCreditCatalog(settings) {
+  return withRefillOfferLabels(withPackDailyPrices(settings));
+}
 
 export const getCreditSettings = async () => {
   try {
     const setting = await SystemSetting.findOne({ where: { key: SETTINGS_KEY } });
     if (!setting || !setting.value || typeof setting.value !== 'object') {
-      return { ...DEFAULT_CREDIT_SETTINGS };
+      return withCreditCatalog({ ...DEFAULT_CREDIT_SETTINGS });
     }
-    return {
+    const stored = setting.value;
+    const merged = {
       ...DEFAULT_CREDIT_SETTINGS,
-      ...setting.value,
+      ...stored,
     };
+    if (Number(stored.creditsCatalogVersion) >= CREDITS_CATALOG_VERSION) {
+      return withCreditCatalog(merged);
+    }
+    return withCreditCatalog({
+      ...merged,
+      ...DEFAULT_SUBSCRIPTION_MODAL,
+      refillPacks: DEFAULT_REFILL_PACKS,
+      creditsCatalogVersion: CREDITS_CATALOG_VERSION,
+    });
   } catch (error) {
     console.error('Error loading credit settings, using defaults:', error.message);
-    return { ...DEFAULT_CREDIT_SETTINGS };
+    return withCreditCatalog({ ...DEFAULT_CREDIT_SETTINGS });
   }
 };
 
@@ -138,10 +165,11 @@ export const getMingleCost = async () => {
 
 export const updateCreditSettings = async (partialSettings) => {
   const current = await getCreditSettings();
-  const merged = {
+  const merged = withCreditCatalog({
     ...current,
     ...partialSettings,
-  };
+    creditsCatalogVersion: CREDITS_CATALOG_VERSION,
+  });
 
   await SystemSetting.upsert({
     key: SETTINGS_KEY,

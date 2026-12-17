@@ -288,7 +288,10 @@ app.use('/api/safety', safetyRoutes);
 app.use('/api/streamer', streamerRoutes);
 app.use('/api/user', userStatusRoutes);
 app.use('/api/agora', agoraRoutes);
-app.use('/api/admin', adminRoutes);
+app.use('/api/admin', (req, res, next) => {
+  req.io = io;
+  next();
+}, adminRoutes);
 app.use('/api/admin/ai-companions', adminAiCompanionsRoutes);
 app.use('/api/ai-companions', aiCompanionsMemberRoutes);
 app.use('/api/wishlist', wishlistRoutes);
@@ -320,6 +323,9 @@ io.on('connection', (socket) => {
     (async () => {
       try {
         await Profile.update({ isOnline: true }, { where: { userId: userIdStr } });
+        import('./utils/aiCompanionDayCampaign.js')
+          .then(({ handleMemberCameOnline }) => handleMemberCameOnline(userIdStr))
+          .catch((err) => console.error('[AI day campaign] online hook:', err.message));
         const chats = await Chat.findAll({
           where: { [Op.or]: [{ user1Id: userIdStr }, { user2Id: userIdStr }] },
           attributes: ['user1Id', 'user2Id'],
@@ -957,6 +963,9 @@ io.on('connection', (socket) => {
             { isOnline: false, lastSeen: new Date() },
             { where: { userId } }
           );
+          import('./utils/aiCompanionDayCampaign.js')
+            .then(({ handleMemberWentOffline }) => handleMemberWentOffline(userId))
+            .catch((err) => console.error('[AI day campaign] offline hook:', err.message));
         }
       } catch (engErr) {
         console.error('Disconnect: offline/engagement error', engErr.message);
@@ -1022,6 +1031,17 @@ const startServer = async () => {
       startAiCompanionReengageScheduler();
     } catch (error) {
       console.warn('⚠️ Could not start AI companion re-engage scheduler:', error.message);
+    }
+
+    try {
+      const {
+        startAiCompanionDayCampaignScheduler,
+        setAiCompanionDayCampaignIo,
+      } = await import('./utils/aiCompanionDayCampaign.js');
+      setAiCompanionDayCampaignIo(io);
+      startAiCompanionDayCampaignScheduler();
+    } catch (error) {
+      console.warn('⚠️ Could not start AI companion day-campaign scheduler:', error.message);
     }
 
     // Close idle chat engagement sessions every 2 minutes

@@ -18,6 +18,14 @@ import { getSiteSettings } from '../utils/siteSettings.js';
 import { recordCrmNewUserEvent } from '../utils/crmEvents.js';
 import { scheduleNewUserStreamerEmail } from '../utils/newUserStreamerEmail.js';
 import { getFrontendUrl, getEmailFrontendUrl } from '../utils/frontendUrl.js';
+
+function kickDayCampaignOnline(user) {
+  if (!user?.id || user.userType !== 'regular' || user.isAiCompanion) return;
+  if (user.registrationComplete === false) return;
+  import('../utils/aiCompanionDayCampaign.js')
+    .then(({ handleMemberCameOnline }) => handleMemberCameOnline(user.id))
+    .catch((err) => console.error('[AI day campaign] login online hook:', err.message));
+}
 import {
   buildLoginCallbackUrl,
   buildNativeLoginDeepLink,
@@ -457,6 +465,7 @@ router.post(
           notifyContactsWhenUserComesOnline(user, profile);
         }
       }
+      kickDayCampaignOnline(user);
       const token = generateToken(user.id, user.userType);
       if (req.clientPlatform === 'mobile') {
         touchMobileAppUser(user.id).catch(() => {});
@@ -518,6 +527,7 @@ router.post(
           notifyContactsWhenUserComesOnline(user, profile);
         }
       }
+      kickDayCampaignOnline(user);
 
       const token = generateToken(user.id, user.userType);
       return res.json({
@@ -580,6 +590,7 @@ router.post(
           notifyContactsWhenUserComesOnline(user, profile);
         }
       }
+      kickDayCampaignOnline(user);
 
       const token = generateToken(user.id, user.userType);
 
@@ -683,6 +694,8 @@ router.get('/location', async (req, res) => {
     res.json({
       city: location.city || '',
       country: location.country || '',
+      region: location.region || location.state || '',
+      state: location.state || location.region || '',
     });
   } catch (error) {
     console.error('Location detection error:', error);
@@ -986,6 +999,7 @@ router.post(
           notifyContactsWhenUserComesOnline(user, profile);
         }
       }
+      kickDayCampaignOnline(user);
 
       const token = generateToken(user.id, user.userType);
       // Force profile completion flow when user is flagged incomplete,
@@ -1131,6 +1145,7 @@ router.post(
           notifyContactsWhenUserComesOnline(user, profile);
         }
       }
+      kickDayCampaignOnline(user);
 
       const token = generateToken(user.id, user.userType);
       if (req.clientPlatform === 'mobile') {

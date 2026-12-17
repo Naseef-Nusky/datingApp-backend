@@ -6,6 +6,7 @@ import {
   sendReengageMessageToMember,
   sendWelcomeFollowUpsIfNoReply,
 } from './aiCompanionService.js';
+import { memberCampaignDayNumber } from './aiCompanionPresence.js';
 
 let ioRef = null;
 
@@ -65,6 +66,7 @@ async function findTrafficMembers({
 
     // Quiet members (no outbound chat in inactive window) — good traffic targets
     if (recentlyMessagedOut.has(String(user.id))) continue;
+    if (memberCampaignDayNumber(user.createdAt)) continue;
 
     const aiSettings =
       user.settings?.aiCompanions && typeof user.settings.aiCompanions === 'object'
@@ -174,6 +176,7 @@ export async function runWelcomeFollowUpTick() {
         ? member.settings.aiCompanions
         : {};
     if (aiSettings.welcomeFollowUpAt || aiSettings.reengageOptOut === true) continue;
+    if (memberCampaignDayNumber(member.createdAt)) continue;
 
     try {
       const out = await sendWelcomeFollowUpsIfNoReply(member.id, { io: ioRef });

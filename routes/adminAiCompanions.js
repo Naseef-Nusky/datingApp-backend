@@ -21,6 +21,14 @@ const router = express.Router();
 
 const requireFullAdmin = [protect, admin];
 
+function parseOnlineDay(value) {
+  if (value === undefined) return undefined;
+  if (value === null || value === '' || value === 'offline' || value === false) return null;
+  const n = parseInt(value, 10);
+  if (Number.isFinite(n) && n >= 1 && n <= 5) return n;
+  return null;
+}
+
 const serializeCompanion = (u) => ({
   id: u.id,
   email: u.email,
@@ -29,6 +37,9 @@ const serializeCompanion = (u) => ({
   verificationStatus: u.verificationStatus,
   profile: u.profile,
   persona: u.aiPersona,
+  onlineDay: u.aiPersona?.onlineDay ?? null,
+  isOnline: !!u.profile?.isOnline,
+  botWorking: !!u.isActive && u.aiPersona?.isActive !== false,
 });
 
 /** List AI companions */
@@ -204,7 +215,11 @@ router.post(
         systemPromptExtra = '',
         welcomeEnabled = true,
         isActive = true,
+        isOnline = true,
+        onlineDay = 1,
       } = req.body;
+      const day = parseOnlineDay(onlineDay);
+      const onlineFlag = typeof isOnline === 'boolean' ? isOnline : day != null;
 
       const email = `ai.companion.${uuidv4().slice(0, 8)}@vantagedating.internal`;
       const password = `AiComp!${uuidv4()}`;
@@ -238,8 +253,8 @@ router.post(
           : details.location,
         lifestyle: details.lifestyle,
         preferences: details.preferences,
-        isOnline: true,
-        lastSeen: new Date(),
+        isOnline: onlineFlag,
+        lastSeen: onlineFlag ? new Date() : new Date(Date.now() - 6 * 60 * 60 * 1000),
       });
 
       const persona = await AiCompanionPersona.create({
@@ -257,6 +272,7 @@ router.post(
         giftSuggestMinMessages: Math.max(1, parseInt(giftSuggestMinMessages, 10) || 50),
         welcomeEnabled: Boolean(welcomeEnabled),
         isActive: Boolean(isActive),
+        onlineDay: day,
         systemPromptExtra,
       });
 
@@ -303,6 +319,7 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       displayLabel,
       systemPromptExtra,
       welcomeEnabled,
+      onlineDay,
     } = req.body;
 
     if (typeof isActive === 'boolean') {
@@ -365,6 +382,7 @@ router.put('/:id', ...requireFullAdmin, async (req, res) => {
       if (displayLabel != null) a.displayLabel = displayLabel;
       if (systemPromptExtra != null) a.systemPromptExtra = systemPromptExtra;
       if (typeof welcomeEnabled === 'boolean') a.welcomeEnabled = welcomeEnabled;
+      if (onlineDay !== undefined) a.onlineDay = parseOnlineDay(onlineDay);
       if (Object.keys(a).length) await user.aiPersona.update(a);
     }
 
