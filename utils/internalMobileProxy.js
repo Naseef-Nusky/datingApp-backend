@@ -10,7 +10,7 @@ function mobileTarget() {
 async function ensureThenProxy(proxy, req, res, next) {
   if (!(await isMobileWorkerUp())) {
     try {
-      await ensureMobileWorker();
+      await ensureMobileWorker({ force: true });
     } catch (err) {
       console.error('[proxy] ensureMobileWorker failed:', err.message);
     }
@@ -89,7 +89,7 @@ export function mountInternalMobileProxies(app) {
     // Cold start: try to spawn before reporting down (CRM RN mode switch depends on this)
     if (!(await isMobileWorkerUp())) {
       try {
-        await ensureMobileWorker();
+        await ensureMobileWorker({ force: true });
       } catch (err) {
         console.error('[proxy] wake on health failed:', err.message);
       }

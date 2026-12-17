@@ -18,9 +18,12 @@ let starting = null;
  * Website process: ensure a MOBILE_DB_* worker is listening on MOBILE_PORT.
  * Safe to call multiple times (e.g. from proxy 502 recovery).
  */
-export async function ensureMobileWorker() {
+export async function ensureMobileWorker({ force = false } = {}) {
   if (process.env.MOBILE_DB_ENV === '1') return null;
-  if (process.env.AUTO_SPAWN_MOBILE === '0' || process.env.AUTO_SPAWN_MOBILE === 'false') {
+  if (
+    !force &&
+    (process.env.AUTO_SPAWN_MOBILE === '0' || process.env.AUTO_SPAWN_MOBILE === 'false')
+  ) {
     return null;
   }
   if (!process.env.MOBILE_DB_HOST) {
@@ -75,7 +78,7 @@ export async function ensureMobileWorker() {
       childProc = null;
     });
 
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 140; i++) {
       await new Promise((r) => setTimeout(r, 250));
       if (await isPortOpen(port)) {
         console.log(`[mobile-worker] ready on 127.0.0.1:${port}`);
@@ -90,7 +93,7 @@ export async function ensureMobileWorker() {
     }
 
     console.error(
-      `[mobile-worker] still not listening on ${port} after ~15s — check MOBILE_DB_* / SSL CA / DigitalOcean Trusted Sources`
+      `[mobile-worker] still not listening on ${port} after ~35s — check MOBILE_DB_* / SSL CA / DigitalOcean Trusted Sources`
     );
     return child;
   })();
