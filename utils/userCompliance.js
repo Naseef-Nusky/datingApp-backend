@@ -80,7 +80,7 @@ function isElevatedParticipant(u) {
 /**
  * Blocks staff from member messaging endpoints; blocks free ↔ free messaging/gifting unless
  * a participant is subscribed, VIP, or a creator (streamer/talent).
- * When CRM allowFreeUserChatSend is on, free↔free chat/gifts are allowed (trial first-message flow).
+ * When CRM allowFreeUserChatSend is on, free↔free chat/gifts are allowed (one free message per profile).
  */
 export const checkFreeToFreeRestriction = async (senderId, receiverId) => {
   const [sender, receiver] = await Promise.all([

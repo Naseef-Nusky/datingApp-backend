@@ -201,6 +201,7 @@ router.get('/chat-access', protect, async (req, res) => {
   try {
     const result = await checkCanSendChat(req.user.id, {
       receiverId: req.query.receiverId || undefined,
+      forOpen: true,
     });
     res.json(result);
   } catch (error) {

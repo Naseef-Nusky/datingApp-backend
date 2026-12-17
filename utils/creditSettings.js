@@ -19,7 +19,7 @@ const DEFAULT_SUBSCRIPTION_MODAL = {
     { iconType: 'comment', iconBg: 'bg-vantage-purple', bold: 'Go beyond small talk', rest: 'Find out what you have in common and see if there’s a spark.' },
     { iconType: 'infinity', iconBg: 'bg-vantage-purple', bold: 'Pick up where you left off', rest: 'Keep your messages together so it’s easy to find a conversation and jump back in.' },
     { iconType: 'coins', iconBg: 'bg-vantage-purple', bold: 'Use your credits your way', rest: 'Keep chatting, send a virtual gift, or take the conversation to a video call.' },
-    { iconType: 'coins', iconBg: 'bg-vantage-purple', bold: 'Top up whenever you like', rest: 'If you need more credits, you can buy another pack whenever you’re ready.' },
+    { iconType: 'wallet', iconBg: 'bg-vantage-purple', bold: 'Top up whenever you like', rest: 'If you need more credits, you can buy another pack whenever you’re ready.' },
   ],
   subscriptionCostLinkText: 'View credit costs',
   subscriptionDisclaimer: 'This is a recurring monthly subscription. You can cancel anytime in your profile settings.',
@@ -54,7 +54,7 @@ export const DEFAULT_CREDIT_SETTINGS = {
   voiceMessageCredits: 10,
   // Credits required in last 30 days to qualify for or renew VIP (used for all users including existing VIP)
   vipCreditsRequired: 160,
-  // Free (non-subscribed) users can send chat messages at 0 credit cost
+  // Free (non-subscribed) users can send one chat message per profile at 0 credit cost
   allowFreeUserChatSend: true,
   // Free users: inbound chat messages are blurred until they upgrade
   lockReceivedChatForFreeUsers: true,
@@ -100,8 +100,31 @@ function withRefillOfferLabels(settings) {
   };
 }
 
+const BONUS_ICON_FALLBACKS = ['paperplane', 'comment', 'infinity', 'coins', 'wallet'];
+
+function withUniqueBonusIcons(settings) {
+  const bonuses = Array.isArray(settings.subscriptionBonuses)
+    ? settings.subscriptionBonuses
+    : DEFAULT_SUBSCRIPTION_MODAL.subscriptionBonuses;
+  const seen = new Set();
+  return {
+    ...settings,
+    subscriptionBonuses: bonuses.map((item, idx) => {
+      let iconType = String(item?.iconType || BONUS_ICON_FALLBACKS[idx] || 'wallet');
+      if (iconType === 'coins' && /top up/i.test(String(item?.bold || ''))) {
+        iconType = 'wallet';
+      }
+      if (seen.has(iconType)) {
+        iconType = BONUS_ICON_FALLBACKS.find((candidate) => !seen.has(candidate)) || 'wallet';
+      }
+      seen.add(iconType);
+      return { ...item, iconType };
+    }),
+  };
+}
+
 function withCreditCatalog(settings) {
-  return withRefillOfferLabels(withPackDailyPrices(settings));
+  return withUniqueBonusIcons(withRefillOfferLabels(withPackDailyPrices(settings)));
 }
 
 export const getCreditSettings = async () => {

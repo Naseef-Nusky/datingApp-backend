@@ -216,6 +216,12 @@ router.post('/send', protect, async (req, res) => {
       const senderAfter = await User.findByPk(senderId, { attributes: ['credits'] });
       payload.creditsUsed = creditCost;
       payload.senderCreditsBalance = senderAfter?.credits ?? null;
+      if (req.io && senderAfter) {
+        req.io.to(`user-${senderId}`).emit('credits-updated', {
+          credits: senderAfter.credits ?? 0,
+          creditsUsed: creditCost,
+        });
+      }
     }
     res.status(201).json(payload);
   } catch (error) {

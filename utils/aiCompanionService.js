@@ -788,6 +788,25 @@ async function maybeAcceptCallback({ companion, member, memberMessage, io, histo
   return null;
 }
 
+function emitCompanionTypingState(io, companionId, memberId, isTyping) {
+  if (!io || !companionId || !memberId) return;
+  io.to(`user-${String(memberId)}`).emit(isTyping ? 'user-typing' : 'user-stopped-typing', {
+    userId: String(companionId),
+    remoteUserId: String(memberId),
+  });
+}
+
+function startCompanionTyping(io, companionId, memberId) {
+  emitCompanionTypingState(io, companionId, memberId, true);
+  const timer = setInterval(() => {
+    emitCompanionTypingState(io, companionId, memberId, true);
+  }, 2500);
+  return () => {
+    clearInterval(timer);
+    emitCompanionTypingState(io, companionId, memberId, false);
+  };
+}
+
 /**
  * Main entry: after a member messages an AI companion.
  */
@@ -810,6 +829,8 @@ export async function handleMemberMessageToAiCompanion({
   });
   if (!member) return null;
 
+  const stopTyping = startCompanionTyping(io, companionId, memberId);
+  try {
   // Reply delay scales with member message length (short → faster, long → slower)
   const msgLen = String(memberMessage || '').trim().length;
   const typingMs = Math.min(14000, Math.max(3000, 2500 + msgLen * 75)) + Math.floor(Math.random() * 1500);
@@ -956,6 +977,9 @@ STRICT RETRY: Your last draft agreed to meet. Rewrite: decline warmly, say get t
   );
 
   return outbound;
+  } finally {
+    stopTyping();
+  }
 }
 
 /**

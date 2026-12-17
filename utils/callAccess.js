@@ -1,4 +1,6 @@
+import { Op } from 'sequelize';
 import User from '../models/User.js';
+import Message from '../models/Message.js';
 import { getCreditSettings, getChatMessageCost, getEmailSendCost, getMingleCost } from './creditSettings.js';
 
 export function hasActiveSubscription(user) {
@@ -134,13 +136,44 @@ async function loadUserForAccess(userOrId) {
       });
 }
 
+function isFreeTrialCountableMessage(row) {
+  const json = typeof row?.toJSON === 'function' ? row.toJSON() : row || {};
+  if (json.isIntroMessage) return false;
+  const type = String(json.messageType || json.message_type || 'text').toLowerCase();
+  if (type === 'email' || type === 'intro' || type === 'gift') return false;
+  const text = String(json.content || json.message_text || '').toLowerCase();
+  if (text.includes('added you to my contacts') || text.includes('removed you from my contacts')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Count chargeable chat messages this sender already sent to one profile.
+ * Contact add/remove, intros, emails, and gifts do not consume the free trial.
+ */
+export async function countFreeTrialChatSends(senderId, receiverId) {
+  if (!senderId || !receiverId) return 0;
+  const rows = await Message.findAll({
+    where: {
+      sender: senderId,
+      receiver: receiverId,
+      messageType: { [Op.notIn]: ['email', 'intro', 'gift'] },
+    },
+    attributes: ['id', 'content', 'messageType', 'isIntroMessage'],
+  });
+  return rows.filter((row) => isFreeTrialCountableMessage(row)).length;
+}
+
 /**
  * @param {import('../models/User.js').default | string} userOrId
- * @param {{ receiverId?: string, waiveSubscription?: boolean } } [options]
+ * @param {{ receiverId?: string, waiveSubscription?: boolean, forOpen?: boolean } } [options]
  *        waiveSubscription — e.g. messaging an AI companion (engagement); credits still apply when cost > 0
+ *        forOpen — allow free users to open/read a chat after the one free send is used
  *
- * Free (non-subscribed) users may send chat for free (0 credits). First inbound
- * reply is free to read; later inbound replies blur when lockReceivedChatForFreeUsers is on.
+ * Free (non-subscribed) users may send one chat message per profile at 0 credits
+ * while CRM allowFreeUserChatSend is on. Later sends to that profile require upgrade.
+ * First inbound reply is free to read; later inbound replies blur when lockReceivedChatForFreeUsers is on.
  */
 export async function checkCanSendChat(userOrId, options = {}) {
   const user = await loadUserForAccess(userOrId);
@@ -168,16 +201,52 @@ export async function checkCanSendChat(userOrId, options = {}) {
   const costPerMessage = await getChatMessageCost();
   const subscribed = hasActiveSubscription(user);
   const allowFreeSend = settings.allowFreeUserChatSend !== false;
+  const receivedChatLocked = settings.lockReceivedChatForFreeUsers !== false;
 
-  // Free users: send without subscription / credit charge (incl. AI); replies stay locked until upgrade
-  if (!subscribed && allowFreeSend) {
+  // Free users: one 0-credit message per profile when CRM free-chat is on.
+  if (!subscribed && allowFreeSend && costPerMessage > 0) {
+    const freeTrialBase = {
+      balance: user.credits || 0,
+      receivedChatLocked,
+      subscriptionWaived: waiveSubscription,
+    };
+
+    if (!options.receiverId) {
+      return {
+        allowed: true,
+        costPerMessage: 0,
+        freeTrialSend: true,
+        ...freeTrialBase,
+      };
+    }
+
+    const sentCount = await countFreeTrialChatSends(user.id, options.receiverId);
+    if (sentCount >= 1) {
+      if (options.forOpen) {
+        return {
+          allowed: true,
+          costPerMessage,
+          freeTrialSend: false,
+          freeTrialUsed: true,
+          ...freeTrialBase,
+        };
+      }
+      return {
+        allowed: false,
+        code: 'SUBSCRIPTION_REQUIRED',
+        message: 'Upgrade your plan to send more than one message to this profile.',
+        costPerMessage,
+        freeTrialUsed: true,
+        ...freeTrialBase,
+      };
+    }
+
     return {
       allowed: true,
       costPerMessage: 0,
-      balance: user.credits || 0,
       freeTrialSend: true,
-      receivedChatLocked: settings.lockReceivedChatForFreeUsers !== false,
-      subscriptionWaived: waiveSubscription,
+      freeTrialUsed: false,
+      ...freeTrialBase,
     };
   }
 

@@ -20,6 +20,7 @@ import { getCreditSettings, getEmailSendCost, getMingleCost } from '../utils/cre
 import {
   checkCanSendChat,
   checkCanSendEmail,
+  checkCanSendMingle,
   shouldLockReceivedChat,
 } from '../utils/callAccess.js';
 import { updateUserSpendAndVip } from '../utils/vip.js';
@@ -749,6 +750,12 @@ router.post('/', protect, async (req, res) => {
       const senderAfter = await User.findByPk(req.user.id, { attributes: ['credits'] });
       responsePayload.creditsUsed = creditsUsed;
       responsePayload.senderCreditsBalance = senderAfter?.credits ?? null;
+      if (req.io && senderAfter) {
+        req.io.to(`user-${req.user.id}`).emit('credits-updated', {
+          credits: senderAfter.credits ?? 0,
+          creditsUsed,
+        });
+      }
     }
 
     res.status(201).json(responsePayload);
@@ -1025,6 +1032,12 @@ router.post('/:messageId/unlock-media', protect, async (req, res) => {
     await updateUserSpendAndVip(req.user.id, cost);
 
     const senderAfter = await User.findByPk(req.user.id, { attributes: ['credits'] });
+    if (req.io && senderAfter) {
+      req.io.to(`user-${req.user.id}`).emit('credits-updated', {
+        credits: senderAfter.credits ?? 0,
+        creditsUsed: cost,
+      });
+    }
     res.json({
       url: message.mediaUrl,
       messageType: mediaType,
@@ -1955,23 +1968,18 @@ router.post('/mingle', protect, async (req, res) => {
       req.user.userType === 'streamer' || req.user.userType === 'talent';
 
     if (!isStreamerSender) {
-      mingleCost = await getMingleCost();
-      if (mingleCost > 0) {
-        const senderForCredits = await User.findByPk(req.user.id, {
-          attributes: ['id', 'credits'],
+      const access = await checkCanSendMingle(req.user.id);
+      if (!access.allowed) {
+        const status = access.code === 'SUBSCRIPTION_REQUIRED' ? 403 : 400;
+        return res.status(status).json({
+          message: access.message,
+          code: access.code,
+          required: access.required ?? access.mingleCost,
+          balance: access.balance,
+          mingleCost: access.mingleCost,
         });
-        if (!senderForCredits) {
-          return res.status(404).json({ message: 'User not found' });
-        }
-        const balance = senderForCredits.credits || 0;
-        if (balance < mingleCost) {
-          return res.status(400).json({
-            message: 'Insufficient credits',
-            required: mingleCost,
-            balance,
-          });
-        }
       }
+      mingleCost = access.mingleCost ?? (await getMingleCost());
     }
 
     // Send chat requests to all matching profiles
@@ -2187,6 +2195,12 @@ router.post('/mingle', protect, async (req, res) => {
     if (creditsUsed > 0) {
       const senderAfter = await User.findByPk(req.user.id, { attributes: ['credits'] });
       responsePayload.senderCreditsBalance = senderAfter?.credits ?? null;
+      if (req.io && senderAfter) {
+        req.io.to(`user-${req.user.id}`).emit('credits-updated', {
+          credits: senderAfter.credits ?? 0,
+          creditsUsed,
+        });
+      }
     }
 
     res.status(200).json(responsePayload);
@@ -2844,6 +2858,12 @@ router.post('/send-email', protect, upload.single('media'), async (req, res) => 
     if (creditsUsed > 0) {
       const senderAfter = await User.findByPk(req.user.id, { attributes: ['credits'] });
       responsePayload.senderCreditsBalance = senderAfter?.credits ?? null;
+      if (req.io && senderAfter) {
+        req.io.to(`user-${req.user.id}`).emit('credits-updated', {
+          credits: senderAfter.credits ?? 0,
+          creditsUsed,
+        });
+      }
     }
 
     res.status(201).json(responsePayload);
@@ -2933,6 +2953,12 @@ router.post('/emails/:emailId/unlock-attachment', protect, async (req, res) => {
     await updateUserSpendAndVip(req.user.id, cost);
 
     const senderAfter = await User.findByPk(req.user.id, { attributes: ['credits'] });
+    if (req.io && senderAfter) {
+      req.io.to(`user-${req.user.id}`).emit('credits-updated', {
+        credits: senderAfter.credits ?? 0,
+        creditsUsed: cost,
+      });
+    }
     res.json({
       url: attachment.url,
       type: attachment.type,
