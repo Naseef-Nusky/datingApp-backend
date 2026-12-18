@@ -239,6 +239,69 @@ export const sendLoginLinkEmail = async (to, firstName, loginUrl, userId = '', o
 };
 
 /**
+ * Send password reset email (transactional via SendGrid when configured).
+ */
+export const sendPasswordResetEmail = async (to, firstName, resetUrl, userId = '') => {
+  const brandName =
+    (process.env.SENDGRID_FROM_NAME || process.env.SMTP_FROM_NAME || 'Vantage Dating')
+      .replace(/\s+Team$/i, '')
+      .trim() || 'Vantage Dating';
+  const logoUrl = EMAIL_LOGO_URL;
+  const safeName = firstName || 'there';
+  const subject = `Reset your ${brandName} password`;
+
+  const htmlContent = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; margin: 0; padding: 0; }
+    .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+    .header { border-bottom: 3px solid #E97672; padding-bottom: 15px; margin-bottom: 20px; }
+    .logo { max-width: 180px; height: auto; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <img src="${logoUrl}" alt="${brandName}" class="logo" />
+    </div>
+    <p style="font-size: 18px; font-weight: bold;">Hello, ${safeName}!</p>
+    <p>We received a request to reset your ${brandName} password. Tap below to choose a new one.</p>
+    ${renderBrandEmailButton(resetUrl, 'Reset password')}
+    <p style="font-size: 13px; color: #666; margin-top: 20px;">
+      This link expires in 1 hour and stops working if you request a new one.
+    </p>
+    <p style="font-size: 13px; color: #4b5563; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 8px; padding: 12px 14px; margin: 16px 0 0 0; line-height: 1.5;">
+      In <strong>Spam</strong> or <strong>Junk</strong>? Move to <strong>Inbox</strong>, then tap <strong>Reset password</strong>.
+    </p>
+    <p style="font-size: 12px; color: #666; margin-top: 16px;">Didn't request this? You can ignore this email.</p>
+    ${getLoginEmailFooterHtml()}
+  </div>
+</body>
+</html>
+  `;
+
+  const textContent = [
+    `Hello, ${safeName},`,
+    '',
+    `We received a request to reset your ${brandName} password.`,
+    resetUrl,
+    '',
+    'This link expires in 1 hour and stops working if you request a new one.',
+    '',
+    "Didn't request this? Ignore this email.",
+    '',
+    getLoginEmailFooterText(),
+  ].join('\n');
+
+  return await sendEmail(to, subject, htmlContent, textContent, [], {
+    trackingData: { notificationType: 'password_reset', userId },
+  });
+};
+
+/**
  * Send notification when someone's profile is viewed.
  * This does NOT require an existing contact – any profile view can trigger it.
  * @param {string} to - Recipient email
@@ -853,6 +916,7 @@ export default {
   sendEmail,
   sendEmailNotification,
   sendLoginLinkEmail,
+  sendPasswordResetEmail,
   sendUserOnlineNotificationEmail,
   sendStreamerReadyToChatEmail,
   sendProfileViewNotificationEmail,

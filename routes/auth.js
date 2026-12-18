@@ -6,9 +6,13 @@ import { Op } from 'sequelize';
 import generateToken from '../utils/generateToken.js';
 import { protect } from '../middleware/auth.js';
 import { detectLocation, getClientIP } from '../utils/locationDetector.js';
-import { sendLoginLinkEmail, sendUserOnlineNotificationEmail } from '../utils/emailService.js';
+import {
+  sendEmail,
+  sendLoginLinkEmail,
+  sendPasswordResetEmail,
+  sendUserOnlineNotificationEmail,
+} from '../utils/emailService.js';
 import crypto from 'crypto';
-import nodemailer from 'nodemailer';
 import bcrypt from 'bcryptjs';
 import { ensureVerificationStateForUser } from '../utils/userCompliance.js';
 import * as jose from 'jose';
@@ -184,20 +188,6 @@ const notifyContactsWhenUserComesOnline = async (onlineUser, onlineProfile) => {
     console.error('Online alert email error:', err);
   }
 };
-
-// Email transporter setup (configure with your email service)
-const transporter = nodemailer.createTransport({
-  host: process.env.SMTP_HOST,
-  port: parseInt(process.env.SMTP_PORT) || 587,
-  secure: process.env.SMTP_PORT === '465',
-  auth: {
-    user: process.env.SMTP_USER,
-    pass: process.env.SMTP_PASS,
-  },
-  tls: {
-    rejectUnauthorized: false, // avoid TLS cert errors with some SMTP providers
-  },
-});
 
 // @route   POST /api/auth/register
 // @desc    Register a new user (always regular). Streamers and admins are created only via admin CRM.
@@ -616,39 +606,52 @@ router.post(
 // @route   POST /api/auth/password-reset
 // @desc    Request password reset
 // @access  Public
-router.post('/password-reset', [body('email').isEmail()], async (req, res) => {
+router.post('/password-reset', [body('email').isEmail().normalizeEmail()], async (req, res) => {
   try {
-    const user = await findRegularMemberByEmail(User, req.body.email);
-    if (!user) {
-      return res.status(404).json({ message: 'User not found' });
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ message: 'Please enter a valid email address' });
     }
 
-    // Generate reset token
+    const normalizedEmail = normalizeEmail(req.body.email);
+    const user = await findRegularMemberByEmail(User, normalizedEmail);
+
+    // Always return the same success message to avoid email enumeration.
+    const okMessage =
+      'If an account exists for that email, we sent password reset instructions. Check your inbox and spam folder.';
+
+    if (!user) {
+      return res.json({ message: okMessage });
+    }
+
+    if (!user.password) {
+      return res.status(400).json({
+        message:
+          'This account uses email sign-in / social login and has no password. Use Continue with email or Google / Apple instead.',
+      });
+    }
+
     const resetToken = crypto.randomBytes(32).toString('hex');
     user.passwordResetToken = crypto.createHash('sha256').update(resetToken).digest('hex');
-    user.passwordResetExpires = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+    user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
     await user.save();
 
-    // Send email
-    const resetUrl = `${getFrontendUrl(req)}/reset-password/${resetToken}`;
-    
-    try {
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM,
-        to: user.email,
-        subject: 'Password Reset Request',
-        html: `
-          <h2>Password Reset Request</h2>
-          <p>Click the link below to reset your password:</p>
-          <a href="${resetUrl}">${resetUrl}</a>
-          <p>This link expires in 10 minutes.</p>
-        `,
+    const resetUrl = `${getEmailFrontendUrl(req)}/reset-password/${resetToken}`;
+    const profile = await Profile.findOne({
+      where: { userId: user.id },
+      attributes: ['firstName'],
+    });
+    const firstName = profile?.firstName || user.email?.split('@')[0] || 'there';
+
+    const emailResult = await sendPasswordResetEmail(user.email, firstName, resetUrl, user.id);
+    if (!emailResult?.success) {
+      console.error('Password reset email failed:', emailResult?.error || emailResult);
+      return res.status(503).json({
+        message: 'Could not send reset email right now. Please try again in a few minutes.',
       });
-    } catch (emailError) {
-      console.error('Email error:', emailError);
     }
 
-    res.json({ message: 'Password reset email sent' });
+    res.json({ message: okMessage });
   } catch (error) {
     console.error('Password reset error:', error);
     res.status(500).json({ message: 'Server error' });
@@ -660,7 +663,12 @@ router.post('/password-reset', [body('email').isEmail()], async (req, res) => {
 // @access  Public
 router.post('/password-reset/:token', [body('password').isLength({ min: 6 })], async (req, res) => {
   try {
-    const hashedToken = crypto.createHash('sha256').update(req.params.token).digest('hex');
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters' });
+    }
+
+    const hashedToken = crypto.createHash('sha256').update(String(req.params.token || '')).digest('hex');
     const user = await User.findOne({
       where: {
         passwordResetToken: hashedToken,
@@ -669,7 +677,7 @@ router.post('/password-reset/:token', [body('password').isLength({ min: 6 })], a
     });
 
     if (!user) {
-      return res.status(400).json({ message: 'Invalid or expired token' });
+      return res.status(400).json({ message: 'Invalid or expired reset link. Please request a new one.' });
     }
 
     user.password = req.body.password;
@@ -772,37 +780,42 @@ router.put('/me/registration-complete', protect, async (req, res) => {
 // @route   POST /api/auth/resend-verification
 // @desc    Resend verification email
 // @access  Public
-router.post('/resend-verification', [body('email').isEmail()], async (req, res) => {
+router.post('/resend-verification', [body('email').isEmail().normalizeEmail()], async (req, res) => {
   try {
-    const user = await User.findOne({ where: { email: req.body.email } });
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ message: 'Please enter a valid email address' });
+    }
+
+    const user = await findRegularMemberByEmail(User, req.body.email);
     if (!user) {
-      return res.status(404).json({ message: 'User not found' });
+      return res.json({ message: 'If an account exists for that email, we sent a verification link.' });
     }
 
-    // Generate verification token if not exists
-    if (!user.verificationToken) {
-      const verificationToken = crypto.randomBytes(32).toString('hex');
-      user.verificationToken = crypto.createHash('sha256').update(verificationToken).digest('hex');
-      await user.save();
-    }
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    user.verificationToken = crypto.createHash('sha256').update(rawToken).digest('hex');
+    await user.save();
 
-    // Send verification email
-    const verificationUrl = `${getFrontendUrl(req)}/verify-email/${user.verificationToken}`;
-    
-    try {
-      await transporter.sendMail({
-        from: process.env.SMTP_FROM,
-        to: user.email,
-        subject: 'Verify Your Dating App Account',
-        html: `
-          <h2>Welcome to Dating App!</h2>
-          <p>Please verify your email address by clicking the link below:</p>
-          <a href="${verificationUrl}">${verificationUrl}</a>
-          <p>This link will expire in 24 hours.</p>
-        `,
+    const verificationUrl = `${getEmailFrontendUrl(req)}/verify-email/${rawToken}`;
+    const emailResult = await sendEmail(
+      user.email,
+      'Verify your Vantage Dating account',
+      `
+        <h2>Welcome to Vantage Dating</h2>
+        <p>Please verify your email address by clicking the link below:</p>
+        <p><a href="${verificationUrl}">${verificationUrl}</a></p>
+        <p>This link will expire in 24 hours.</p>
+      `,
+      `Verify your Vantage Dating account: ${verificationUrl}`,
+      [],
+      { trackingData: { notificationType: 'password_reset', userId: user.id } }
+    );
+
+    if (!emailResult?.success) {
+      console.error('Verification email failed:', emailResult?.error || emailResult);
+      return res.status(503).json({
+        message: 'Could not send verification email right now. Please try again in a few minutes.',
       });
-    } catch (emailError) {
-      console.error('Email error:', emailError);
     }
 
     res.json({ message: 'Verification email sent' });
