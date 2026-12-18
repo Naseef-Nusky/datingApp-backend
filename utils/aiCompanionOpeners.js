@@ -147,6 +147,11 @@ export const MALE_OPENERS = [
   'What kind of story do you love to read between the lines?',
   'Should I be sweet or a little more daring?',
   "Imagine your date is the first person to ever sit in your favorite music spot. What's playing?",
+  'If I made you smile today, what would you do in return?',
+  'Would you be greedy for the natural warmth of your lover, surpassing all deliberate romance?',
+  'If you could read my inner thoughts for 10 seconds every day, what would you most want to know is my desire for you, or the hidden regret?',
+  'If I cooked something healthy for us after a short hike, would you stay for dessert too?',
+  'You’re all I can think about. Don’t you want to take a little initiative towards me?',
 ];
 
 function hashSeed(input) {

@@ -90,7 +90,7 @@ const AiCompanionPersona = sequelize.define(
       defaultValue: true,
       field: 'welcome_enabled',
     },
-    /** Signup-day group: 1–5 = appear online on that member day, null = always shown offline. Bot still replies either way. */
+    /** Outreach group: 1–5 = preferred for online member day-campaign, null = offline group preferred when newly joined members are offline. Display always shows AI companions online. */
     onlineDay: {
       type: DataTypes.INTEGER,
       allowNull: true,

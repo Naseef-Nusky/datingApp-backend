@@ -1,8 +1,8 @@
 /**
- * Per-member AI companion presence.
- * Day 1 = first 24h after signup, Day 2 = next 24h, … Day 5, then the cycle repeats.
- * Offline-group companions (onlineDay null) always appear offline.
- * Active bots still reply regardless of displayed online/offline.
+ * Per-member AI companion presence helpers.
+ * Display: active AI companions always appear online to members.
+ * Day groups (onlineDay 1–5) prefer online-member day-campaign sends.
+ * Offline group (onlineDay null) prefers messaging newly joined members who are offline.
  */
 
 export function memberSignupDayNumber(createdAt, now = Date.now()) {
@@ -29,14 +29,13 @@ export function companionOnlineDay(onlineDay) {
   return null;
 }
 
+/** Member-facing online badge. AI companions are always shown online; day groups are messaging-only. */
 export function resolveCompanionOnlineForViewer({
   isAiCompanion,
-  onlineDay,
+  onlineDay: _onlineDay,
   storedIsOnline,
-  viewerCreatedAt,
+  viewerCreatedAt: _viewerCreatedAt,
 }) {
   if (!isAiCompanion) return !!storedIsOnline;
-  const day = companionOnlineDay(onlineDay);
-  if (day == null) return false;
-  return day === memberSignupDayNumber(viewerCreatedAt);
+  return true;
 }

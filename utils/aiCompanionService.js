@@ -67,7 +67,7 @@ export async function isActiveAiCompanion(userId) {
   });
   if (!user?.isAiCompanion || !user.isActive) return null;
   if (user.aiPersona && user.aiPersona.isActive === false) return null;
-  // Online/offline is display-only: both online-day and offline companions still reply.
+  // Day groups only affect outreach targeting; companions still reply either way and always show online.
   return user;
 }
 

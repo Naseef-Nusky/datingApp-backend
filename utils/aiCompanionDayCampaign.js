@@ -1,9 +1,9 @@
 /**
  * First-5-days AI outreach:
  * - Online: Day 1=25, Day 2=15, Day 3=12, Day 4=9, Day 5=8 new bots,
- *   one message every 40–60 seconds while the member stays online.
+ *   prefer Day-N companions, one message every 40–60 seconds while the member stays online.
  * - Offline: 3 bots/day around 11:00, 13:00 and 19:00 local time in their state,
- *   with per-member jitter so messages do not land at the same minute.
+ *   prefer offline-group companions (onlineDay null), with per-member jitter.
  */
 import cron from 'node-cron';
 import { Op } from 'sequelize';
@@ -248,7 +248,17 @@ async function loadMember(memberId) {
   });
 }
 
-async function pickUnusedCompanions(member, usedIds, limit) {
+function isOfflineGroupCompanion(companion) {
+  const day = companion?.aiPersona?.onlineDay;
+  return day == null || day === '' || !Number.isFinite(Number(day));
+}
+
+/**
+ * @param {'online' | 'offline'} mode
+ * - online: prefer Day-N companions for the member's campaign day
+ * - offline: prefer offline-group companions for newly joined members who are offline
+ */
+async function pickUnusedCompanions(member, usedIds, limit, mode = 'online') {
   if (!member?.profile || limit <= 0) return [];
   const seeking = member.profile.preferences?.seeking || member.profile.preferences?.lookingFor || null;
   let genderFilter = null;
@@ -282,8 +292,15 @@ async function pickUnusedCompanions(member, usedIds, limit) {
   });
 
   const day = memberCampaignDayNumber(member.createdAt) || 1;
-  const preferred = companions.filter((c) => Number(c.aiPersona?.onlineDay) === day);
-  const others = companions.filter((c) => Number(c.aiPersona?.onlineDay) !== day);
+  let preferred;
+  let others;
+  if (mode === 'offline') {
+    preferred = companions.filter((c) => isOfflineGroupCompanion(c));
+    others = companions.filter((c) => !isOfflineGroupCompanion(c));
+  } else {
+    preferred = companions.filter((c) => Number(c.aiPersona?.onlineDay) === day);
+    others = companions.filter((c) => Number(c.aiPersona?.onlineDay) !== day);
+  }
   return [...preferred.sort(() => Math.random() - 0.5), ...others.sort(() => Math.random() - 0.5)].slice(0, limit);
 }
 
@@ -332,7 +349,7 @@ async function sendNextOnlineMessage(memberId) {
 
   const used = [...new Set([...(campaign.usedCompanionIds || []).map(String), ...bucket.usedCompanionIds])];
   const already = await previouslyMessagedCompanionIds(member.id);
-  const [companion] = await pickUnusedCompanions(member, [...new Set([...used, ...already])], 1);
+  const [companion] = await pickUnusedCompanions(member, [...new Set([...used, ...already])], 1, 'online');
   if (!companion) return false;
 
   await sendOneCampaignMessage(member, companion);
@@ -439,7 +456,7 @@ async function maybeSendOfflineSlot(member) {
 
   const used = [...new Set([...(campaign.usedCompanionIds || []).map(String), ...bucket.usedCompanionIds])];
   const already = await previouslyMessagedCompanionIds(member.id);
-  const [companion] = await pickUnusedCompanions(member, [...new Set([...used, ...already])], 1);
+  const [companion] = await pickUnusedCompanions(member, [...new Set([...used, ...already])], 1, 'offline');
   if (!companion) return false;
 
   await sendOneCampaignMessage(member, companion);
