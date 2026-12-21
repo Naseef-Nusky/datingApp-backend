@@ -2927,6 +2927,7 @@ router.put(
     body('maintenanceMessage').optional().isString().trim().isLength({ max: 2000 }),
     body('enableNewUserStreamerEmail').optional().isBoolean(),
     body('newUserStreamerEmailDelayMinutes').optional().isInt({ min: 1, max: 1440 }),
+    body('enableAiCompanions').optional().isBoolean(),
   ],
   async (req, res) => {
     try {
@@ -2956,6 +2957,9 @@ router.put(
         partial.newUserStreamerEmailDelayMinutes =
           parseInt(req.body.newUserStreamerEmailDelayMinutes, 10) ||
           DEFAULT_SITE_SETTINGS.newUserStreamerEmailDelayMinutes;
+      }
+      if (req.body.enableAiCompanions != null) {
+        partial.enableAiCompanions = Boolean(req.body.enableAiCompanions);
       }
       const settings = await updateSiteSettings(partial);
       res.json({ settings });

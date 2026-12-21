@@ -61,6 +61,9 @@ function getMemberAiSettings(user) {
 }
 
 export async function isActiveAiCompanion(userId) {
+  const site = await getSiteSettings();
+  if (site.enableAiCompanions === false) return null;
+
   const user = await User.findByPk(userId, {
     attributes: ['id', 'isAiCompanion', 'isActive', 'userType'],
     include: [{ model: AiCompanionPersona, as: 'aiPersona', required: false }],

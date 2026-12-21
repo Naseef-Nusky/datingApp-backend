@@ -22,6 +22,7 @@ import { isDummyUserEmail, excludeDummyUsersEmailWhere } from '../utils/dummyUse
 import { normalizeZodiacKey, resolveZodiacSign, enrichLifestyle } from '../utils/zodiac.js';
 import AiCompanionPersona from '../models/AiCompanionPersona.js';
 import { resolveCompanionOnlineForViewer } from '../utils/aiCompanionPresence.js';
+import { getSiteSettings } from '../utils/siteSettings.js';
 
 const router = express.Router();
 
@@ -215,6 +216,8 @@ router.get('/', protect, async (req, res) => {
     // - Admin/CRM views should still respect registrationComplete so only fully registered users appear.
     const isStreamerOrTalent = req.user.userType === 'streamer' || req.user.userType === 'talent';
     const adminRoles = ['superadmin', 'admin', 'moderator', 'viewer'];
+    const site = await getSiteSettings();
+    const hideAiCompanions = site.enableAiCompanions === false;
 
     const includeForBrowse = [
       {
@@ -228,12 +231,14 @@ router.get('/', protect, async (req, res) => {
                 { registrationComplete: true },
                 { isActive: true },
                 excludeDummyUsersEmailWhere(),
+                ...(hideAiCompanions ? [{ isAiCompanion: { [Op.or]: [false, null] } }] : []),
               ],
             }
           : {
               userType: { [Op.notIn]: adminRoles },
               registrationComplete: true,
               isActive: true,
+              ...(hideAiCompanions ? { isAiCompanion: { [Op.or]: [false, null] } } : {}),
             },
         required: true,
       },
@@ -562,6 +567,13 @@ router.get('/:id', protect, async (req, res) => {
     const viewingOwnProfile = String(req.user.id) === String(profile.userId);
     if (!viewingOwnProfile && user && user.isActive === false) {
       return res.status(404).json({ message: 'Profile not found' });
+    }
+
+    if (!viewingOwnProfile && user?.isAiCompanion) {
+      const site = await getSiteSettings();
+      if (site.enableAiCompanions === false) {
+        return res.status(404).json({ message: 'Profile not found' });
+      }
     }
 
     let companionPersona = null;

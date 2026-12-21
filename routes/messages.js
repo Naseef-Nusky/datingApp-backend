@@ -28,6 +28,7 @@ import { checkFreeToFreeRestriction } from '../utils/userCompliance.js';
 import { isDummyUserEmail } from '../utils/dummyUser.js';
 import { recordChatEngagement } from '../utils/engagementTracking.js';
 import { getEmailFrontendUrl, getFrontendUrl } from '../utils/frontendUrl.js';
+import { getSiteSettings } from '../utils/siteSettings.js';
 
 const router = express.Router();
 
@@ -426,6 +427,19 @@ router.post('/', protect, async (req, res) => {
 
     if (isBlocked) {
       return res.status(403).json({ message: 'Cannot send message: User is blocked' });
+    }
+
+    const receiverUser = await User.findByPk(receiverId, {
+      attributes: ['id', 'isAiCompanion', 'isActive'],
+    });
+    if (!receiverUser || receiverUser.isActive === false) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+    if (receiverUser.isAiCompanion) {
+      const site = await getSiteSettings();
+      if (site.enableAiCompanions === false) {
+        return res.status(404).json({ message: 'User not found' });
+      }
     }
 
     const restriction = await checkFreeToFreeRestriction(req.user.id, receiverId);
@@ -1230,7 +1244,7 @@ router.get('/conversations', protect, async (req, res) => {
           {
             model: User,
             as: 'user1Data',
-            attributes: ['id', 'email', 'userType'],
+            attributes: ['id', 'email', 'userType', 'isAiCompanion'],
             include: [{
               model: Profile,
               as: 'profile',
@@ -1240,7 +1254,7 @@ router.get('/conversations', protect, async (req, res) => {
           {
             model: User,
             as: 'user2Data',
-            attributes: ['id', 'email', 'userType'],
+            attributes: ['id', 'email', 'userType', 'isAiCompanion'],
             include: [{
               model: Profile,
               as: 'profile',
@@ -1258,6 +1272,8 @@ router.get('/conversations', protect, async (req, res) => {
 
     // If we have chats, process them
     if (chats.length > 0) {
+      const site = await getSiteSettings();
+      const hideAiCompanions = site.enableAiCompanions === false;
       let conversations = await Promise.all(
         chats.map(async (chat) => {
           const otherUser = chat.user1Id === req.user.id
@@ -1295,6 +1311,7 @@ router.get('/conversations', protect, async (req, res) => {
               id: otherUser.id,
               email: otherUser.email,
               profile: otherUser.profile,
+              isAiCompanion: !!otherUser.isAiCompanion,
             },
             otherUserRole: otherUser.userType,
             lastMessage: lastMessageMasked,
@@ -1304,6 +1321,10 @@ router.get('/conversations', protect, async (req, res) => {
           };
         })
       );
+
+      if (hideAiCompanions) {
+        conversations = conversations.filter((c) => !c.user?.isAiCompanion);
+      }
 
       // Streamers see ONLY conversations with real users (no other streamers)
       const isStreamer = req.user.userType === 'streamer' || req.user.userType === 'talent';
