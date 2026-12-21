@@ -90,7 +90,7 @@ const AiCompanionPersona = sequelize.define(
       defaultValue: true,
       field: 'welcome_enabled',
     },
-    /** Outreach group: 1–5 = preferred for online member day-campaign, null = offline group preferred when newly joined members are offline. Display always shows AI companions online. */
+    /** Outreach group: 1–5 = preferred for online member day-campaign, null = offline bots preferred for 2h-after-sign-out / signup messages. Display always shows AI companions online. */
     onlineDay: {
       type: DataTypes.INTEGER,
       allowNull: true,

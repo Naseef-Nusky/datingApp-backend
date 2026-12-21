@@ -2,7 +2,7 @@
  * Per-member AI companion presence helpers.
  * Display: active AI companions always appear online to members.
  * Day groups (onlineDay 1–5) prefer online-member day-campaign sends.
- * Offline group (onlineDay null) prefers messaging newly joined members who are offline.
+ * Offline group (onlineDay null) prefers the 2h-after-sign-out / signup offline-bot messages.
  */
 
 export function memberSignupDayNumber(createdAt, now = Date.now()) {

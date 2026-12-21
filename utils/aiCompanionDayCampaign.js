@@ -2,8 +2,10 @@
  * First-5-days AI outreach:
  * - Online: Day 1=25, Day 2=15, Day 3=12, Day 4=9, Day 5=8 new bots,
  *   prefer Day-N companions, one message every 40–60 seconds while the member stays online.
- * - Offline: 3 bots/day around 11:00, 13:00 and 19:00 local time in their state,
- *   prefer offline-group companions (onlineDay null), with per-member jitter.
+ * - Offline bots: 3/day around 11:00, 13:00 and 19:00 local time (with jitter),
+ *   preferred from the offline group. Eligible from 2 hours after sign-out
+ *   (or 2 hours after signup if they never signed out). Sends even if the member
+ *   is currently signed in again.
  */
 import cron from 'node-cron';
 import { Op } from 'sequelize';
@@ -16,6 +18,16 @@ import { openerLineFor } from './aiCompanionOpeners.js';
 const ONLINE_QUOTA = { 1: 25, 2: 15, 3: 12, 4: 9, 5: 8 };
 const OFFLINE_QUOTA = 3;
 const OFFLINE_SLOT_HOURS = [11, 13, 19];
+/** Offline-bot messages start this long after sign-out (or signup if never signed out). */
+const OFFLINE_AFTER_SIGNOUT_MS = Math.max(
+  5 * 60 * 1000,
+  Number(process.env.AI_OFFLINE_AFTER_SIGNOUT_MS) || 2 * 60 * 60 * 1000
+);
+/** Minimum gap between offline-bot messages for the same member. */
+const OFFLINE_MIN_GAP_MS = Math.max(
+  10 * 60 * 1000,
+  Number(process.env.AI_OFFLINE_MIN_GAP_MS) || 90 * 60 * 1000
+);
 
 const STATE_TZ = {
   alabama: 'America/Chicago',
@@ -426,13 +438,43 @@ export async function handleMemberCameOnline(memberId) {
   scheduleDrip(memberId, Math.min(8_000, dripDelayMs()));
 }
 
-export function handleMemberWentOffline(memberId) {
+function offlineAnchorMs(member, campaign) {
+  const fromSignOut = campaign?.lastWentOfflineAt
+    ? new Date(campaign.lastWentOfflineAt).getTime()
+    : NaN;
+  if (Number.isFinite(fromSignOut)) return fromSignOut;
+  const fromSignup = member?.createdAt ? new Date(member.createdAt).getTime() : NaN;
+  return Number.isFinite(fromSignup) ? fromSignup : Date.now();
+}
+
+function offlineEligibleSinceMs(member, campaign) {
+  return offlineAnchorMs(member, campaign) + OFFLINE_AFTER_SIGNOUT_MS;
+}
+
+export async function handleMemberWentOffline(memberId) {
   clearDrip(memberId);
+  try {
+    const member = await loadMember(memberId);
+    if (!member?.profile || member.userType !== 'regular' || member.isAiCompanion) return;
+    if (member.registrationComplete === false) return;
+    const day = memberCampaignDayNumber(member.createdAt);
+    if (!day) return;
+
+    const { campaign } = campaignState(member);
+    await saveCampaign(member, {
+      ...campaign,
+      startedAt: campaign.startedAt || new Date().toISOString(),
+      lastWentOfflineAt: new Date().toISOString(),
+      days: campaign.days || {},
+    });
+  } catch (err) {
+    console.error('[AI day campaign] record sign-out:', err.message);
+  }
 }
 
 async function maybeSendOfflineSlot(member) {
   const day = memberCampaignDayNumber(member.createdAt);
-  if (!day || member.profile?.isOnline) return false;
+  if (!day) return false;
 
   const tz = resolveMemberTimeZone(member.profile);
   const clock = localClock(tz);
@@ -440,8 +482,12 @@ async function maybeSendOfflineSlot(member) {
   const bucket = dayBucket(campaign, day);
   if (bucket.offlineSent >= OFFLINE_QUOTA) return false;
 
+  // First offline-bot message only after 2h from sign-out (or signup if still signed in).
+  const eligibleAt = offlineEligibleSinceMs(member, campaign);
+  if (Date.now() < eligibleAt) return false;
+
   const lastOfflineMs = bucket.lastOfflineAt ? new Date(bucket.lastOfflineAt).getTime() : 0;
-  if (lastOfflineMs && Date.now() - lastOfflineMs < 25 * 60 * 1000) return false;
+  if (lastOfflineMs && Date.now() - lastOfflineMs < OFFLINE_MIN_GAP_MS) return false;
 
   let slotToSend = null;
   for (let i = 0; i < OFFLINE_SLOT_HOURS.length; i += 1) {
@@ -450,6 +496,17 @@ async function maybeSendOfflineSlot(member) {
     if (clock.minutes >= offlineSlotMinutes(member.id, i)) {
       slotToSend = slotKey;
       break;
+    }
+  }
+  // If local slot times haven't hit yet but the 2h delay already passed, still send
+  // the next unused slot so signed-in / late-timezone members aren't stuck waiting.
+  if (!slotToSend) {
+    for (let i = 0; i < OFFLINE_SLOT_HOURS.length; i += 1) {
+      const slotKey = String(OFFLINE_SLOT_HOURS[i]);
+      if (!bucket.slotsSent[slotKey]) {
+        slotToSend = slotKey;
+        break;
+      }
     }
   }
   if (!slotToSend) return false;
@@ -508,7 +565,9 @@ export async function runAiCompanionDayCampaignTick() {
           scheduleDrip(member.id, dripDelayMs());
           onlineResumed += 1;
         }
-      } else if (await maybeSendOfflineSlot(member)) {
+      }
+      // Offline-bot messages: 2h after sign-out/signup, even if currently signed in.
+      if (await maybeSendOfflineSlot(member)) {
         offlineSent += 1;
       }
     } catch (err) {
