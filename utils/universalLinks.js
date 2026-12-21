@@ -206,19 +206,8 @@ export function buildLoginCallbackUrl(token, { linkDelivery = 'web', webFallback
   }
 
   if (linkDelivery === 'ios-native') {
-    // Use the public website HTTPS callback (tappable in Gmail/Mail). openApp=1 tells the
-    // page to hand off into the native scheme — meta-refresh from api.* often gets blocked.
-    const siteBase =
-      normalizeUrl(webFallbackBase) ||
-      normalizeUrl(
-        process.env.EMAIL_FRONTEND_URL ||
-          process.env.FRONTEND_URL ||
-          process.env.LOCAL_FRONTEND_URL ||
-          ''
-      );
-    if (siteBase) {
-      return `${siteBase}/auth/login-callback?token=${encoded}&openApp=1`;
-    }
+    // HTTPS API bridge (no frontend deploy needed). Page shows an "Open app" tap target
+    // into the native scheme — more reliable than auto meta-refresh alone in mail clients.
     return buildNativeLoginBridgeUrl(token) || buildNativeLoginDeepLink(token);
   }
 
