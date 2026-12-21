@@ -206,7 +206,19 @@ export function buildLoginCallbackUrl(token, { linkDelivery = 'web', webFallback
   }
 
   if (linkDelivery === 'ios-native') {
-    // Prefer HTTP(S) bridge so Gmail/Mail make the link tappable, then bounce into the app.
+    // Use the public website HTTPS callback (tappable in Gmail/Mail). openApp=1 tells the
+    // page to hand off into the native scheme — meta-refresh from api.* often gets blocked.
+    const siteBase =
+      normalizeUrl(webFallbackBase) ||
+      normalizeUrl(
+        process.env.EMAIL_FRONTEND_URL ||
+          process.env.FRONTEND_URL ||
+          process.env.LOCAL_FRONTEND_URL ||
+          ''
+      );
+    if (siteBase) {
+      return `${siteBase}/auth/login-callback?token=${encoded}&openApp=1`;
+    }
     return buildNativeLoginBridgeUrl(token) || buildNativeLoginDeepLink(token);
   }
 

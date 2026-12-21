@@ -836,18 +836,27 @@ router.get('/open-login-link', (req, res) => {
     }
     const deep = buildNativeLoginDeepLink(token);
     const safeDeep = deep.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+    // Prefer a clear tap target — many mail clients block automatic custom-scheme redirects.
     return res.status(200).type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta http-equiv="refresh" content="0;url=${safeDeep}" />
-  <title>Opening Vantage Dating…</title>
+  <title>Open Vantage Dating</title>
 </head>
-<body style="font-family: system-ui, sans-serif; padding: 24px; text-align: center;">
-  <p>Opening the Vantage Dating app…</p>
-  <p><a href="${safeDeep}">Tap here if the app does not open</a></p>
-  <script>window.location.replace(${JSON.stringify(deep)});</script>
+<body style="font-family: system-ui, sans-serif; padding: 32px 24px; text-align: center; background:#f8fafc; color:#0f172a;">
+  <h1 style="font-size:22px;margin:0 0 8px;">Open Vantage Dating</h1>
+  <p style="color:#64748b;margin:0 0 24px;">Tap the button to continue signing in.</p>
+  <p>
+    <a href="${safeDeep}"
+       style="display:inline-block;background:#131926;color:#fff;text-decoration:none;font-weight:700;padding:14px 22px;border-radius:12px;">
+      Open app
+    </a>
+  </p>
+  <script>
+    // Best-effort handoff; button above is the reliable path.
+    try { window.location.replace(${JSON.stringify(deep)}); } catch (e) {}
+  </script>
 </body>
 </html>`);
   } catch (e) {
@@ -862,17 +871,41 @@ router.get('/open-login-link', (req, res) => {
 router.post(
   '/send-login-link',
   [
-    body('email').isEmail().normalizeEmail(),
-    body('linkDelivery').optional().isIn(['web', 'ios-native']),
+    // Trim first — iOS keyboards often leave trailing spaces / NBSP and isEmail() then 400s.
+    body('email')
+      .customSanitizer((v) =>
+        String(v ?? '')
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .trim()
+      )
+      .isEmail()
+      .withMessage('Please enter a valid email address')
+      .normalizeEmail(),
+    body('linkDelivery')
+      .optional({ values: 'falsy' })
+      .customSanitizer((v) => {
+        const s = String(v ?? '')
+          .trim()
+          .toLowerCase();
+        if (s === 'ios-native' || s === 'ios' || s === 'native' || s === 'mobile') return 'ios-native';
+        if (s === 'web' || s === 'browser') return 'web';
+        return undefined;
+      }),
   ],
   async (req, res) => {
     try {
       const errors = validationResult(req);
       if (!errors.isEmpty()) {
-        return res.status(400).json({ errors: errors.array() });
+        const first = errors.array()[0];
+        return res.status(400).json({
+          message: first?.msg || 'Please enter a valid email address',
+          errors: errors.array(),
+        });
       }
 
-      const normalizedEmail = req.body.email.toLowerCase().trim();
+      const normalizedEmail = String(req.body.email || '')
+        .toLowerCase()
+        .trim();
       const linkDelivery = req.body.linkDelivery === 'ios-native' ? 'ios-native' : 'web';
       const frontendUrl =
         linkDelivery === 'ios-native' ? getFrontendUrl(req) : getEmailFrontendUrl(req);
