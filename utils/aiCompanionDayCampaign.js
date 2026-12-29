@@ -2,7 +2,7 @@
  * First-5-days AI outreach:
  * - Online: Day 1=25, Day 2=15, Day 3=12, Day 4=9, Day 5=8 new bots,
  *   prefer Day-N companions, one message every 40–60 seconds while the member stays online.
- * - Offline bots: 3/day around 11:00, 13:00 and 19:00 local time (with jitter),
+ * - Offline bots: 6/day around 09:00, 11:00, 13:00, 16:00, 19:00 and 21:00 local time (with jitter),
  *   preferred from the offline group. Eligible from 2 hours after sign-out
  *   (or 2 hours after signup if they never signed out). Sends even if the member
  *   is currently signed in again.
@@ -16,8 +16,8 @@ import { createCompanionOutboundMessage } from './aiCompanionService.js';
 import { openerLineFor } from './aiCompanionOpeners.js';
 
 const ONLINE_QUOTA = { 1: 25, 2: 15, 3: 12, 4: 9, 5: 8 };
-const OFFLINE_QUOTA = 3;
-const OFFLINE_SLOT_HOURS = [11, 13, 19];
+const OFFLINE_QUOTA = 6;
+const OFFLINE_SLOT_HOURS = [9, 11, 13, 16, 19, 21];
 /** Offline-bot messages start this long after sign-out (or signup if never signed out). */
 const OFFLINE_AFTER_SIGNOUT_MS = Math.max(
   5 * 60 * 1000,
