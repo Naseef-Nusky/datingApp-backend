@@ -12,7 +12,7 @@ import { getSiteSettings } from './siteSettings.js';
 import { USA_CITIES } from './aiCompanionProfileDefaults.js';
 import { shouldLockReceivedChat } from './callAccess.js';
 import { memberSignupDayNumber } from './aiCompanionPresence.js';
-import { openerLineFor } from './aiCompanionOpeners.js';
+import { openerLineFor, normalizeOpenerLine } from './aiCompanionOpeners.js';
 
 /** Lines this member has already received, so a new opener is not a repeat. */
 export async function inboundLinesForMember(memberId) {
@@ -1358,7 +1358,7 @@ export async function sendWelcomeFollowUpsIfNoReply(
 }
 
 /** Soft check-in copy for inactive members (re-engagement). */
-export function buildReengageMessage(companion) {
+export function buildReengageMessage(companion, usedLines = []) {
   const name = companion.profile?.firstName || 'hey';
   const humour = String(companion.aiPersona?.humourStyle || 'warm').toLowerCase();
   const pools = {
@@ -1371,7 +1371,7 @@ export function buildReengageMessage(companion) {
       () => `well well, ${name} again. vanish act or just busy?`,
     ],
     flirty: [
-      () => `hey${' 😉'} missed chatting with you. free for a little catch-up?`,
+      () => `hey ${name} 😉 missed chatting with you. free for a little catch-up?`,
       () => `${name} here — thought of you and had to say hi again.`,
     ],
     playful: [
@@ -1388,7 +1388,10 @@ export function buildReengageMessage(companion) {
     ],
   };
   const pool = pools[humour] || pools.warm;
-  return pickOne(pool)();
+  const used = new Set((usedLines || []).map(normalizeOpenerLine).filter(Boolean));
+  const unused = pool.map((fn) => fn()).filter((line) => !used.has(normalizeOpenerLine(line)));
+  if (unused.length) return pickOne(unused);
+  return `${name} here. just checking in — how have you been?`;
 }
 
 /**
@@ -1408,11 +1411,14 @@ export async function sendReengageMessageToMember(memberId, io = null) {
   if (!chosen.length) return [];
 
   const results = [];
+  const usedLines = await inboundLinesForMember(memberId);
   for (const companion of chosen) {
+    const content = buildReengageMessage(companion, usedLines);
+    usedLines.push(content);
     const out = await createCompanionOutboundMessage({
       companionId: companion.id,
       memberId,
-      content: buildReengageMessage(companion),
+      content,
       io,
     });
     results.push(out);
