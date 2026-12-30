@@ -14,6 +14,7 @@ import { getSiteSettings } from './siteSettings.js';
 import { memberCampaignDayNumber } from './aiCompanionPresence.js';
 import { createCompanionOutboundMessage } from './aiCompanionService.js';
 import { openerLineFor } from './aiCompanionOpeners.js';
+import { inboundLinesForMember } from './aiCompanionService.js';
 
 const ONLINE_QUOTA = { 1: 25, 2: 15, 3: 12, 4: 9, 5: 8 };
 const OFFLINE_QUOTA = 6;
@@ -250,8 +251,9 @@ function writeDayBucket(campaign, day, bucket) {
   };
 }
 
-function openerFor(companion, memberId) {
-  return openerLineFor(companion, memberId);
+async function openerFor(companion, memberId) {
+  const usedLines = await inboundLinesForMember(memberId);
+  return openerLineFor(companion, memberId, '', usedLines);
 }
 
 async function loadMember(memberId) {
@@ -326,7 +328,7 @@ async function previouslyMessagedCompanionIds(memberId) {
 }
 
 async function sendOneCampaignMessage(member, companion) {
-  const content = openerFor(companion, member.id);
+  const content = await openerFor(companion, member.id);
   return createCompanionOutboundMessage({
     companionId: companion.id,
     memberId: member.id,

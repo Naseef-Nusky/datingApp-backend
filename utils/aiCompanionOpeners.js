@@ -167,8 +167,22 @@ export function isFemaleCompanion(companion) {
   return String(companion?.profile?.gender || companion?.gender || '').toLowerCase() === 'female';
 }
 
-export function openerLineFor(companion, memberId, extra = '') {
+export function normalizeOpenerLine(text) {
+  return String(text || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/** Pick a stable opener for this member+companion, skipping lines already used in that inbox. */
+export function openerLineFor(companion, memberId, extra = '', usedLines = []) {
   const seed = `${memberId || ''}:${companion?.id || ''}${extra ? `:${extra}` : ''}`;
   const pool = isFemaleCompanion(companion) ? FEMALE_OPENERS : MALE_OPENERS;
-  return pool[hashSeed(seed) % pool.length];
+  const used = new Set((usedLines || []).map(normalizeOpenerLine).filter(Boolean));
+  const start = hashSeed(seed) % pool.length;
+  for (let i = 0; i < pool.length; i += 1) {
+    const line = pool[(start + i) % pool.length];
+    if (!used.has(normalizeOpenerLine(line))) return line;
+  }
+  return pool[start];
 }

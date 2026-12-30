@@ -14,6 +14,17 @@ import { shouldLockReceivedChat } from './callAccess.js';
 import { memberSignupDayNumber } from './aiCompanionPresence.js';
 import { openerLineFor } from './aiCompanionOpeners.js';
 
+/** Lines this member has already received, so a new opener is not a repeat. */
+export async function inboundLinesForMember(memberId) {
+  if (!memberId) return [];
+  const rows = await Message.findAll({
+    where: { receiver: memberId, isDeleted: false },
+    attributes: ['content'],
+    raw: true,
+  });
+  return rows.map((r) => r.content).filter(Boolean);
+}
+
 const CALL_REQUEST_PATTERNS =
   /\b(video\s*call|voice\s*call|call\s*me|facetime|face\s*time|can\s*we\s*call|phone\s*call|wanna\s*call|want\s*to\s*call|ring\s*me)\b/i;
 
@@ -1021,8 +1032,8 @@ function interestHook(companion) {
 }
 
 /** First message from the gendered one-liner pools, sent as written. */
-function buildWelcomeMessage(companion, memberId = null) {
-  return openerLineFor(companion, memberId);
+function buildWelcomeMessage(companion, memberId = null, usedLines = []) {
+  return openerLineFor(companion, memberId, '', usedLines);
 }
 
 async function pickWelcomeCompanions(newUserId, site) {
@@ -1110,12 +1121,15 @@ export async function sendWelcomeFromMatchingCompanions(newUserId, io = null) {
 
   const chosen = await pickWelcomeCompanions(newUserId, site);
   const results = [];
+  const usedLines = await inboundLinesForMember(newUserId);
 
   for (const c of chosen) {
+    const content = buildWelcomeMessage(c, newUserId, usedLines);
+    usedLines.push(content);
     const out = await createCompanionOutboundMessage({
       companionId: c.id,
       memberId: newUserId,
-      content: buildWelcomeMessage(c, newUserId),
+      content,
       io,
     });
     results.push(out);
@@ -1155,12 +1169,14 @@ export async function scheduleWelcomeFromMatchingCompanions(newUserId, io = null
   if (!chosen.length) return { scheduled: 0, delaysMs: [] };
 
   const delaysMs = [];
+  const usedLines = await inboundLinesForMember(newUserId);
 
   chosen.forEach((c, i) => {
     const delayMs = welcomeDelayMsForIndex(i, site);
     delaysMs.push(delayMs);
     const name = c.profile?.firstName || 'Hey';
-    const content = buildWelcomeMessage(c, newUserId);
+    const content = buildWelcomeMessage(c, newUserId, usedLines);
+    usedLines.push(content);
 
     setTimeout(() => {
       createCompanionOutboundMessage({
