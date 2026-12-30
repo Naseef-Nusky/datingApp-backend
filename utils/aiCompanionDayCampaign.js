@@ -1,7 +1,7 @@
 /**
  * First-5-days AI outreach:
  * - Online: Day 1=25, Day 2=15, Day 3=12, Day 4=9, Day 5=8 new bots,
- *   prefer Day-N companions, one message every 40–60 seconds while the member stays online.
+ *   prefer Day-N companions, one message every 1 minute 30 seconds while the member stays online.
  * - Offline bots: 6/day around 09:00, 11:00, 13:00, 16:00, 19:00 and 21:00 local time (with jitter),
  *   preferred from the offline group. Eligible from 2 hours after sign-out
  *   (or 2 hours after signup if they never signed out). Sends even if the member
@@ -157,8 +157,8 @@ function hashSeed(value) {
 }
 
 function dripDelayMs() {
-  const min = Math.max(1000, Number(process.env.AI_DAY_CAMPAIGN_MIN_MS) || 40_000);
-  const max = Math.max(min, Number(process.env.AI_DAY_CAMPAIGN_MAX_MS) || 60_000);
+  const min = Math.max(1000, Number(process.env.AI_DAY_CAMPAIGN_MIN_MS) || 90_000);
+  const max = Math.max(min, Number(process.env.AI_DAY_CAMPAIGN_MAX_MS) || 90_000);
   return min + Math.floor(Math.random() * (max - min + 1));
 }
 
@@ -436,7 +436,7 @@ export async function handleMemberCameOnline(memberId) {
   if (bucket.onlineSent >= (ONLINE_QUOTA[day] || 0)) return;
   if (dripTimers.has(String(memberId))) return;
 
-  // First online ping lands quickly, then every 40–60s.
+  // First online ping lands quickly, then every 1 minute 30 seconds.
   scheduleDrip(memberId, Math.min(8_000, dripDelayMs()));
 }
 
