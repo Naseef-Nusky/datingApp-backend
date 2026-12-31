@@ -9,7 +9,6 @@ import {
   AiGiftEvent,
 } from '../models/index.js';
 import { getSiteSettings } from './siteSettings.js';
-import { USA_CITIES } from './aiCompanionProfileDefaults.js';
 import { shouldLockReceivedChat } from './callAccess.js';
 import { memberSignupDayNumber } from './aiCompanionPresence.js';
 import { openerLineFor, normalizeOpenerLine } from './aiCompanionOpeners.js';
@@ -155,33 +154,43 @@ function humanizeDatingChat(text) {
   return s.slice(0, 280);
 }
 
-/** AI companions always present as USA-based (US city + USA), even if DB location drifts. */
-function companionUsaPlace(profile) {
-  const rawCity = String(profile?.location?.city || '').trim();
-  const usaSet = new Set(USA_CITIES.map((c) => c.toLowerCase()));
-  let city = 'New York';
-  if (rawCity && usaSet.has(rawCity.toLowerCase())) {
-    city = USA_CITIES.find((c) => c.toLowerCase() === rawCity.toLowerCase()) || rawCity;
-  } else if (rawCity && !/^(the\s+)?(us|usa|united states|america)\b/i.test(rawCity) && !/[,\n/]/.test(rawCity)) {
-    city = 'New York';
+/** Use the companion profile location exactly as stored. */
+function companionPlace(profile) {
+  const loc = profile?.location && typeof profile.location === 'object' ? profile.location : {};
+  const city = String(loc.city || '').trim();
+  const state = String(loc.state || loc.region || loc.province || '').trim();
+  const country = String(loc.country || '').trim();
+  const parts = [];
+  for (const part of [city, state, country]) {
+    if (!part) continue;
+    if (parts.some((existing) => existing.toLowerCase() === part.toLowerCase())) continue;
+    parts.push(part);
   }
-  return { city, country: 'USA' };
+  const label = parts.join(', ') || 'USA';
+  return { city: city || state || '', state, country: country || '', label };
 }
 
-/** Compact self facts so the model answers age/work/interests consistently. */
-function formatCompanionSelfFacts(profile, city) {
+/** Compact self facts so the model answers age/work/interests/location consistently. */
+function formatCompanionSelfFacts(profile, place) {
   const lifestyle =
     profile?.lifestyle && typeof profile.lifestyle === 'object' && !Array.isArray(profile.lifestyle)
       ? profile.lifestyle
       : {};
   const interests = Array.isArray(profile?.interests)
-    ? profile.interests.filter(Boolean).slice(0, 8)
+    ? profile.interests.filter(Boolean)
     : [];
+  const prefs =
+    profile?.preferences && typeof profile.preferences === 'object' ? profile.preferences : {};
+  const lookingFor = prefs.lookingFor || prefs.seeking || '';
   const bits = [
-    `Name: ${profile?.firstName || 'Alex'}`,
-    `Lives: ${city}, USA (always — never another country)`,
+    `Name: ${[profile?.firstName, profile?.lastName].filter(Boolean).join(' ') || 'Alex'}`,
+    `Lives: ${place.label}`,
+    place.city ? `City: ${place.city}` : null,
+    place.state ? `State: ${place.state}` : null,
+    place.country ? `Country: ${place.country}` : null,
     profile?.age != null ? `Age: ${profile.age}` : null,
     profile?.gender ? `Gender: ${profile.gender}` : null,
+    lookingFor ? `Looking for: ${lookingFor}` : null,
     lifestyle.work ? `Work: ${lifestyle.work}` : null,
     lifestyle.education ? `Education: ${lifestyle.education}` : null,
     lifestyle.height ? `Height: ${lifestyle.height}` : null,
@@ -195,8 +204,11 @@ function formatCompanionSelfFacts(profile, city) {
     lifestyle.drink ? `Drinks: ${lifestyle.drink}` : null,
     lifestyle.smoke ? `Smokes: ${lifestyle.smoke}` : null,
     lifestyle.relationship ? `Relationship: ${lifestyle.relationship}` : null,
+    lifestyle.haveKids === true || lifestyle.haveKids === false
+      ? `Has kids: ${lifestyle.haveKids ? 'yes' : 'no'}`
+      : null,
     interests.length ? `Interests: ${interests.join(', ')}` : null,
-    profile?.bio ? `Bio: ${String(profile.bio).slice(0, 160)}` : null,
+    profile?.bio ? `Bio: ${String(profile.bio).slice(0, 500)}` : null,
   ].filter(Boolean);
   return bits.join('\n');
 }
@@ -330,11 +342,11 @@ function buildSystemPrompt(companion, memberProfile, lifeStoryBlock = '') {
         ? 'Emoji ok if natural.'
         : 'At most one emoji.';
 
-  const { city, country } = companionUsaPlace(profile);
-  const selfFacts = formatCompanionSelfFacts(profile, city);
+  const place = companionPlace(profile);
+  const selfFacts = formatCompanionSelfFacts(profile, place);
 
   return `You are ${profile.firstName || 'Alex'} texting on a dating app. You are a REAL person in this chat.
-You live in ${city}, ${country}. Age ${profile.age ?? '20s'}. Gender ${profile.gender || 'unknown'}.
+You live in ${place.label}. Age ${profile.age ?? '20s'}. Gender ${profile.gender || 'unknown'}.
 
 YOUR DETAILS (use these accurately — never invent a different city, country, age, job, or interests):
 ${selfFacts}
@@ -347,7 +359,7 @@ MOST IMPORTANT:
 - Stay consistent with YOUR DETAILS across the whole chat
 
 HARD RULES:
-- You are ALWAYS in the USA. Your home is ${city}, USA. If asked where you are from / live / based / hometown / country, say ${city}, USA (or "the US" / "USA"). NEVER claim another country or a city outside the USA.
+- Your home is ${place.label}. If asked where you are from / live / based / hometown / country, answer with that exact profile location. Do not invent a different city, state, or country.
 - Always sound casual like iMessage / WhatsApp, never like ChatGPT
 - Short texts only. No essays. No bullet points. No numbered lists
 - Use everyday words: yeah, lol, haha, kinda, wanna, tbh
@@ -413,7 +425,7 @@ async function callOpenAiChat(systemPrompt, history, { maxTokens } = {}) {
 function fallbackReply(companion, memberMessage) {
   const msg = String(memberMessage || '').toLowerCase().trim();
   const humour = String(companion.aiPersona?.humourStyle || '').toLowerCase();
-  const { city, country } = companionUsaPlace(companion.profile);
+  const place = companionPlace(companion.profile);
   const age = companion.profile?.age;
   const lifestyle =
     companion.profile?.lifestyle && typeof companion.profile.lifestyle === 'object'
@@ -429,10 +441,10 @@ function fallbackReply(companion, memberMessage) {
     return meetFirstReply();
   }
   if (/\b(where.*(from|live)|you from|are you from|which city|hometown|location|which country|what country)\b/.test(msg)) {
-    return `I'm in ${city}, ${country}. you?`;
+    return `I'm in ${place.label}. you?`;
   }
   if (/\b(usa|united states|america|us)\b/.test(msg) && /\b(from|live|in|based)\b/.test(msg)) {
-    return `yeah, ${city} area here in the US. where are you based?`;
+    return `yeah, ${place.label}. where are you based?`;
   }
   if (/\b(how old|your age|age are you)\b/.test(msg) && age) {
     return `I'm ${age}. you?`;
@@ -486,7 +498,7 @@ function fallbackReply(companion, memberMessage) {
   }
   if (/\?/.test(msg)) {
     if (/\b(from|live|where|country)\b/.test(msg)) {
-      return `I'm in ${city}, USA. you nearby?`;
+      return `I'm in ${place.label}. you nearby?`;
     }
     return `haha fair question. for me it's ${String(interest).toLowerCase()} lately. you?`;
   }
