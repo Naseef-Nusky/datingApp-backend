@@ -145,6 +145,8 @@ const STATE_ABBR = {
 
 let ioRef = null;
 const dripTimers = new Map();
+const lastOnlineSendAt = new Map();
+const ONLINE_GAP_MS = 90_000;
 
 export function setAiCompanionDayCampaignIo(io) {
   ioRef = io;
@@ -157,9 +159,45 @@ function hashSeed(value) {
 }
 
 function dripDelayMs() {
-  const min = Math.max(1000, Number(process.env.AI_DAY_CAMPAIGN_MIN_MS) || 90_000);
-  const max = Math.max(min, Number(process.env.AI_DAY_CAMPAIGN_MAX_MS) || 90_000);
+  const min = Math.max(ONLINE_GAP_MS, Number(process.env.AI_DAY_CAMPAIGN_MIN_MS) || ONLINE_GAP_MS);
+  const max = Math.max(min, Number(process.env.AI_DAY_CAMPAIGN_MAX_MS) || ONLINE_GAP_MS);
   return min + Math.floor(Math.random() * (max - min + 1));
+}
+
+function lastOnlineMessageMs(memberId, campaign) {
+  const persisted = campaign?.lastOnlineMessageAt
+    ? new Date(campaign.lastOnlineMessageAt).getTime()
+    : 0;
+  const memory = lastOnlineSendAt.get(String(memberId)) || 0;
+  return Math.max(Number.isFinite(persisted) ? persisted : 0, memory);
+}
+
+function msUntilOnlineGap(memberId, campaign) {
+  const last = lastOnlineMessageMs(memberId, campaign);
+  if (!last) return 0;
+  return Math.max(0, dripDelayMs() - (Date.now() - last));
+}
+
+function nextOnlineDelayMs(memberId, campaign, { firstPing = false } = {}) {
+  const wait = msUntilOnlineGap(memberId, campaign);
+  if (wait > 0) return wait;
+  if (firstPing && !lastOnlineMessageMs(memberId, campaign)) {
+    return Math.min(8_000, dripDelayMs());
+  }
+  return wait;
+}
+
+async function campaignWithLastSend(member) {
+  const { campaign } = campaignState(member);
+  if (campaign.lastOnlineMessageAt || lastOnlineSendAt.has(String(member.id))) return campaign;
+  const last = await Message.findOne({
+    where: { receiver: member.id, isDeleted: false },
+    attributes: ['created_at'],
+    order: [['created_at', 'DESC']],
+  });
+  const lastAt = last?.created_at || last?.createdAt;
+  if (!lastAt) return campaign;
+  return { ...campaign, lastOnlineMessageAt: new Date(lastAt).toISOString() };
 }
 
 function normalizePlace(value) {
@@ -346,26 +384,31 @@ function clearDrip(memberId) {
 
 async function sendNextOnlineMessage(memberId) {
   const site = await getSiteSettings();
-  if (site.enableAiCompanions === false) return false;
+  if (site.enableAiCompanions === false) return { more: false };
 
   const member = await loadMember(memberId);
-  if (!member?.profile || member.userType !== 'regular' || member.isAiCompanion) return false;
-  if (member.registrationComplete === false) return false;
-  if (!member.profile.isOnline) return false;
+  if (!member?.profile || member.userType !== 'regular' || member.isAiCompanion) return { more: false };
+  if (member.registrationComplete === false) return { more: false };
+  if (!member.profile.isOnline) return { more: false };
 
   const day = memberCampaignDayNumber(member.createdAt);
-  if (!day) return false;
+  if (!day) return { more: false };
 
-  const { campaign } = campaignState(member);
+  const campaign = await campaignWithLastSend(member);
+  const wait = msUntilOnlineGap(member.id, campaign);
+  if (wait > 0) return { more: true, delayMs: wait };
+
   const bucket = dayBucket(campaign, day);
   const quota = ONLINE_QUOTA[day] || 0;
-  if (bucket.onlineSent >= quota) return false;
+  if (bucket.onlineSent >= quota) return { more: false };
 
   const used = [...new Set([...(campaign.usedCompanionIds || []).map(String), ...bucket.usedCompanionIds])];
   const already = await previouslyMessagedCompanionIds(member.id);
   const [companion] = await pickUnusedCompanions(member, [...new Set([...used, ...already])], 1, 'online');
-  if (!companion) return false;
+  if (!companion) return { more: false };
 
+  const sentAt = Date.now();
+  lastOnlineSendAt.set(String(member.id), sentAt);
   await sendOneCampaignMessage(member, companion);
   bucket.onlineSent += 1;
   bucket.usedCompanionIds = [...bucket.usedCompanionIds, String(companion.id)];
@@ -373,13 +416,14 @@ async function sendNextOnlineMessage(memberId) {
     {
       ...campaign,
       startedAt: campaign.startedAt || new Date().toISOString(),
+      lastOnlineMessageAt: new Date(sentAt).toISOString(),
       usedCompanionIds: [...new Set([...(campaign.usedCompanionIds || []).map(String), String(companion.id)])],
     },
     day,
     bucket
   );
   await saveCampaign(member, nextCampaign);
-  return bucket.onlineSent < quota;
+  return { more: bucket.onlineSent < quota, delayMs: dripDelayMs() };
 }
 
 function scheduleDrip(memberId, delayMs = dripDelayMs()) {
@@ -388,11 +432,11 @@ function scheduleDrip(memberId, delayMs = dripDelayMs()) {
   const timer = setTimeout(() => {
     dripTimers.delete(key);
     sendNextOnlineMessage(key)
-      .then((more) => {
-        if (more) scheduleDrip(key);
+      .then((result) => {
+        if (result?.more) scheduleDrip(key, result.delayMs ?? dripDelayMs());
       })
       .catch((err) => console.error('[AI day campaign] drip error:', err.message));
-  }, delayMs);
+  }, Math.max(0, delayMs));
   dripTimers.set(key, timer);
 }
 
@@ -432,12 +476,15 @@ export async function handleMemberCameOnline(memberId) {
     await saveCampaign(member, { ...campaign, startedAt: new Date().toISOString(), days: campaign.days || {} });
   }
 
-  const bucket = dayBucket(campaignState(await loadMember(memberId)).campaign, day);
+  const fresh = await loadMember(memberId);
+  const latest = await campaignWithLastSend(fresh);
+  const bucket = dayBucket(latest, day);
   if (bucket.onlineSent >= (ONLINE_QUOTA[day] || 0)) return;
   if (dripTimers.has(String(memberId))) return;
 
-  // First online ping lands quickly, then every 1 minute 30 seconds.
-  scheduleDrip(memberId, Math.min(8_000, dripDelayMs()));
+  // First online ping can land quickly. Every later message waits 1 minute 30 seconds,
+  // even if sockets reconnect and restart this hook.
+  scheduleDrip(memberId, nextOnlineDelayMs(memberId, latest, { firstPing: true }));
 }
 
 function offlineAnchorMs(member, campaign) {
@@ -564,7 +611,8 @@ export async function runAiCompanionDayCampaignTick() {
         const day = memberCampaignDayNumber(member.createdAt);
         const bucket = dayBucket(campaignState(member).campaign, day);
         if (bucket.onlineSent < (ONLINE_QUOTA[day] || 0) && !dripTimers.has(String(member.id))) {
-          scheduleDrip(member.id, dripDelayMs());
+          const campaign = await campaignWithLastSend(member);
+          scheduleDrip(member.id, nextOnlineDelayMs(member.id, campaign));
           onlineResumed += 1;
         }
       }

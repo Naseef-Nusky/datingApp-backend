@@ -954,11 +954,14 @@ io.on('connection', (socket) => {
       socketUserMap.delete(socket.id);
       try {
         const u = await User.findByPk(userId, { attributes: ['userType', 'isAiCompanion'] });
-        if (u && (u.userType === 'streamer' || u.userType === 'talent')) {
+        // Header, inbox, chat, and calls each open their own socket. Stay online
+        // until the last one disconnects, otherwise the AI drip restarts.
+        const stillConnected = [...socketUserMap.values()].includes(String(userId));
+        if (!stillConnected && u && (u.userType === 'streamer' || u.userType === 'talent')) {
           await closeActiveSessionsForStreamer(userId);
         }
         // AI companions stay online/offline only via CRM — never auto-offline on disconnect
-        if (!u?.isAiCompanion) {
+        if (!u?.isAiCompanion && !stillConnected) {
           await Profile.update(
             { isOnline: false, lastSeen: new Date() },
             { where: { userId } }
